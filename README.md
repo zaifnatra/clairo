@@ -1,5 +1,38 @@
 # Clairo
 
+## Practice room (local trainer prototype)
+
+Open **http://127.0.0.1:8778/train** after starting the server. No account is needed.
+
+- Play untimed 1v1 against Clairo Instant, using the included trained weights.
+- Try a move first, or request the model's top three legal ideas. Select an idea to highlight its location on the board; selecting a hint does not play it.
+- Get board facts and strategy prompts about production, expansion, trading, and development cards.
+- Review each non-forced decision against the model's preference **before** the action and its random outcome. Download the decision journal as JSON.
+- Practice is separate from account records. Refresh reconnects while the server still holds the session; restarting the server clears practice games. Download the journal before restarting.
+
+```sh
+cd clairo
+source .venv/bin/activate
+python -m catanbot.web.server --device cpu
+```
+
+The setup instructions below install the engine and models on another machine. The local trainer needs no paid API or new model training.
+
+**What the feedback means:** percentages are normalized policy preferences over legal actions, not win probabilities, move accuracy, or a measured loss of value. Hints use the opening policy during setup and the main policy afterward, without search. The written tips are deterministic board facts and strategic prompts, not explanations extracted from the neural network. The engine's normal player observation tracks resource movements in 1v1 and hides the opponent's development-card identities.
+
+**Scope:** this prototype uses Clairo's existing 1v1 rules (15 VP, balanced dice, discard above 9). Four-player coaching, search-based mistake grading, replay/undo, curated puzzles, and progress tracking across games are future work. The original GPL license remains in place.
+
+Run the trainer checks:
+
+```sh
+python -m unittest discover -s tests -v
+node --check catanbot/web/static/app.js
+```
+
+The tests cover legal policy rankings, hint state/RNG preservation, stale requests, pre-action feedback, forced-action filtering, practice isolation from account results, and complete games from both seats.
+
+---
+
 Play 1v1 Catan locally in your browser against **Clairo** — trained purely from self-play with zero human games on a single GPU (~$90).
 
 ### Benchmarks (1v1 Colonist.io Ranked Rules — 15 VP)
@@ -14,7 +47,7 @@ Play 1v1 Catan locally in your browser against **Clairo** — trained purely fro
 Requires **Python 3.11+**, **CMake**, and a **C++20 compiler** (Xcode Command Line Tools on Mac, `build-essential` on Linux).
 
 ```bash
-git clone https://github.com/jho925/clairo.git
+git clone https://github.com/zaifnatra/clairo.git
 cd clairo
 python3 -m venv .venv
 source .venv/bin/activate

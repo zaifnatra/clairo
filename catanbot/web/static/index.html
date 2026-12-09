@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Clairo</title>
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/static/style.css?v=20261207b">
+<link rel="stylesheet" href="/static/style.css?v=trainer1">
 </head>
 <body>
 <svg class="defs" aria-hidden="true">
@@ -215,6 +215,7 @@
         <button class="hud-btn" id="costsBtn" type="button" title="Building costs"><svg><use href="#i-info"/></svg><span>Costs</span></button>
         <button class="hud-btn account-btn" id="accountBtn" type="button"><svg><use href="#i-user"/></svg><span id="accountBtnText">Sign in</span></button>
         <button class="hud-btn" id="newGameBtn" type="button">New game</button>
+        <a class="hud-btn" id="trainingLink" href="/train">Practice</a>
       </div>
     </header>
 
@@ -250,6 +251,17 @@
   <!-- Right Colonist.io Sidebar: Players + Prompt Strip + Activity Feed -->
   <aside class="sidebar">
     <section class="sidebar-section prompt-strip" id="promptPanel"></section>
+    <section class="sidebar-section coach-section hidden" id="coachPanel" aria-label="Catan coach">
+      <div class="coach-eyebrow">THE PRACTICE ROOM</div>
+      <h2>Every turn is a lesson.</h2>
+      <p class="coach-intro">Take your time. Try a move, compare with Clairo, and build your intuition.</p>
+      <div class="coach-tabs" role="tablist" aria-label="Coaching views">
+        <button id="coachHintTab" role="tab" aria-selected="true">Coach</button>
+        <button id="coachReviewTab" role="tab" aria-selected="false">Decisions <span id="reviewCount">0</span></button>
+      </div>
+      <div id="coachContent" aria-live="polite"></div>
+      <p class="coach-footnote">Instant model preferences, not win odds or blunder grades. Tips describe board facts and strategy, not the model's reasoning.</p>
+    </section>
     <section class="sidebar-section players-section" id="playersPanel"></section>
     <section class="sidebar-section log-section">
       <div class="log-head">
@@ -339,11 +351,12 @@
     <div class="winner-actions">
       <button class="primary big hidden" id="nextLegBtn">Play Game 2 (Flipped)</button>
       <button class="primary big" id="rematchBtn">New game</button>
+      <button class="ghost big hidden" id="practiceReviewBtn">Review decisions</button>
       <button class="ghost big hidden" id="winnerStatsBtn">Record</button>
     </div>
   </div>
 </div>
 
-<script src="/static/app.js?v=20261207b"></script></script>
+<script src="/static/app.js?v=trainer1"></script>
 </body>
 </html>

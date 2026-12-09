@@ -312,6 +312,14 @@ class AppState:
         return None
 
     def new(self, body: dict, *, user: dict | None = None) -> GameSession:
+        if body.get("training") is True:
+            # Practice has no account result, paired match, or persistent ranked history.
+            cfg = BotConfig(checkpoint=resolve_checkpoint(None), search="none", opening=None,
+                            device=self.default_device, seed=parse_seed(body.get("seed")),
+                            opener=sibling_opener(resolve_checkpoint(None)), paired=False, training=True)
+            session = self._make_session(cfg, bot_factory=self.bot_factory, think_delay=self.think_delay)
+            self._register_session(session)
+            return session
         checkpoint = resolve_checkpoint(body.get("checkpoint"))
         opener = resolve_opener(body.get("opener"), checkpoint)
         search = str(body.get("search") or DEFAULT_SEARCH).strip()
@@ -603,7 +611,7 @@ class Handler(BaseHTTPRequestHandler):
                 session = self.app.get(game_id, user=self._current_user())
                 session.tick()
                 return self._json(session.snapshot())
-            if path in ("/", "/index.html"):
+            if path in ("/", "/index.html", "/train"):
                 return self._file(STATIC / "index.html")
             if path in ("/scores", "/scores.html", "/leaderboard"):
                 if not self._is_admin():
@@ -668,6 +676,9 @@ class Handler(BaseHTTPRequestHandler):
                     revision=(int(rev) if rev is not None else None),
                     expected_type=(str(exp_type) if exp_type is not None else None),
                 ))
+            if path == "/api/coach":
+                session = self.app.get(str(body.get("game", "")), user=self._current_user())
+                return self._json(session.coaching(int(body["revision"])))
             if path == "/api/discard":
                 session = self.app.get(str(body.get("game", "")), user=self._current_user())
                 resources = body.get("resources") or []

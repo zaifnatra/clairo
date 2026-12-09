@@ -211,6 +211,7 @@ class BotConfig:
     opener: str | None = None
     human_seat: int = 0
     paired: bool = True
+    training: bool = False
 
 
 class GameSession:
@@ -268,6 +269,8 @@ class GameSession:
         self.resigned = False
         self._recorded = False
         self.revision = 0
+        self.coach_reviews: list[dict] = []
+        self._coach_cache: dict | None = None
         self.game = cpp.Game(2, seed=self.seed, **RULES)
         self.action_indices: list[int] = []
         self.events: list[dict] = []
@@ -372,6 +375,8 @@ class GameSession:
         self._timer_key = None
 
     def _compute_timer_spec_unlocked(self) -> tuple[tuple, str, float] | None:
+        if self.config.training:
+            return None
         if self.closed or self._engine_over() or self.game.current_player_index != self.human_seat:
             return None
         actions = self.game.playable_actions
@@ -604,6 +609,22 @@ class GameSession:
 
     # ---------------------------------------------------------------- play
 
+    def coaching(self, revision: int | None = None) -> dict:
+        from .coach import analyze
+        with self.lock:
+            if not self.config.training:
+                raise ValueError("coaching is available in practice games only")
+            if self.closed or self._engine_over() or self.game.current_player_index != self.human_seat:
+                raise ValueError("wait for your turn to request a hint")
+            if revision is not None and revision != self.revision:
+                raise ValueError("the position changed; request a new hint")
+            if self._coach_cache is None or self._coach_cache["revision"] != self.revision:
+                actions = [dict(index=i, type=name(a.action_type), value=action_value(a),
+                                label=action_label(a, self.game))
+                           for i, a in enumerate(self.game.playable_actions)]
+                self._coach_cache = analyze(self.bot, self.game, self._board(self.game), actions, self.revision)
+            return self._coach_cache
+
     def resign(self) -> dict:
         with self.lock:
             if not self._engine_over():
@@ -682,10 +703,21 @@ class GameSession:
                     -1,
                 )
         before_recent = tuple(self.game.dice_deck["recent"])
+        review = None
+        if actor == "human" and self.config.training and action_index >= 0:
+            analysis = self.coaching()
+            if not analysis["forced"]:
+                chosen = next(row for row in analysis["choices"] if row["index"] == action_index)
+                review = dict(revision=self.revision, turn=int(self.game.completed_turns) // 2 + 1,
+                              chosen=chosen, recommended=analysis["choices"][0],
+                              alternatives=analysis["choices"][:3],
+                              matched=chosen["rank"] == 1, source=analysis["source"])
         before_res = [[int(v) for v in self.game.player(s).resources] for s in (0, 1)]
         label = action_label(action, self.game)
         was_road_building = self.game.is_road_building
         self.game.execute(action)
+        if review is not None:
+            self.coach_reviews.append(review)
         if action_index >= 0:
             self.action_indices.append(int(action_index))
         if action.action_type == AT.PLAY_ROAD_BUILDING:
@@ -888,6 +920,8 @@ class GameSession:
             return dict(
                 id=self.id,
                 revision=self.revision,
+                training=self.config.training,
+                coachReviews=list(self.coach_reviews) if self.config.training else [],
                 humanSeat=self.human_seat,
                 botSeat=self.bot_seat,
                 match=match_info,

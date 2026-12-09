@@ -31,6 +31,7 @@
     dev: ["sheep", "wheat", "ore"],
   };
   const SQRT3 = Math.sqrt(3);
+  const TRAINING = location.pathname === "/train";
 
   const state = {
     snap: null,
@@ -56,6 +57,11 @@
     robberReadyAt: 0,
     presets: [],
     selectedPreset: 0,
+    coach: null,
+    coachLoading: false,
+    coachError: "",
+    coachTab: "hint",
+    coachHighlight: null,
   };
 
   // ---------------------------------------------------------------- fetch/poll
@@ -113,7 +119,8 @@
   async function resignGame() {
     if (state.busy || !state.snap || state.snap.turn.over) return;
     const match = state.snap.match || {};
-    const msg = match.paired && match.leg === 1
+    const msg = TRAINING ? "Finish this practice game? You can still review and download your decisions."
+      : match.paired && match.leg === 1
       ? "Resign Game 1? This counts as a loss for Game 1 and moves you to Game 2 on the same board."
       : "Resign this game? This counts as a loss.";
     if (!window.confirm(msg)) return;
@@ -349,7 +356,7 @@
     $("#promptPanel").innerHTML = `
       <div class="prompt-top">
         <span class="prompt-kicker">Clairo · 1v1</span>
-        <span class="prompt-sub">2-game paired board</span>
+        <span class="prompt-sub">${TRAINING ? "Untimed practice" : "2-game paired board"}</span>
       </div>
       <div class="prompt-title">${escapeHtml(message)}</div>`;
     $("#controlsPanel").innerHTML = `<div class="dock-note"><span class="spin"></span> ${escapeHtml(message)}</div>`;
@@ -392,13 +399,13 @@
 
   async function startMatch() {
     if (state.starting) return;
-    if (!state.user) return openAuthModal("login");
+    if (!state.user && !TRAINING) return openAuthModal("login");
     state.starting = true;
     const oldId = gameId();
     closeAllModals();
     showLoadingBoard("Dealing board…");
     try {
-      const payload = { paired: true };
+      const payload = TRAINING ? { training: true } : { paired: true };
       const preset = activePreset();
       if (preset) {
         payload.search = preset.search;
@@ -408,6 +415,7 @@
       const snap = await api("/api/new", payload);
       state.pendingMatch = null;
       state.winnerId = null;
+      state.coachTab = "hint";
       state.mode = null;
       state.discardNeed = -1;
       state.discardSelected = {};
@@ -415,7 +423,8 @@
         api("/api/close", { game: oldId }).catch(() => {});
       }
       applySnapshot(snap);
-      toast("Game 1 of 2 — you play Red and go first.");
+      if (TRAINING) localStorage.setItem("clairoPractice", snap.id);
+      toast(TRAINING ? "Untimed practice — place your first settlement." : "Game 1 of 2 — you play Red and go first.");
     } catch (error) {
       toast(error.message, true);
       $("#turnPillText").textContent = "Could not start match";
@@ -425,7 +434,7 @@
   }
 
   async function requestNewMatch() {
-    if (!state.user) return openAuthModal("login");
+    if (!state.user && !TRAINING) return openAuthModal("login");
     if (state.snap && !state.snap.turn.over) {
       if (!window.confirm("Start a new match? The current unfinished game will not be recorded.")) {
         return;
@@ -490,6 +499,11 @@
   function applySnapshot(snap) {
     if (!snap) return;
     const changed = !state.snap || state.snap.id !== snap.id || state.snap.revision !== snap.revision;
+    if (changed) {
+      state.coach = null;
+      state.coachHighlight = null;
+      state.coachError = "";
+    }
     const nowRobber = Boolean(snap.turn && snap.turn.humanTurn && snap.turn.movingRobber && !snap.turn.over);
     if (nowRobber && !state.wasMovingRobber) {
       // Brief touch-guard after rolling a 7 or playing Knight so stray double-taps / layout shifts
@@ -523,12 +537,14 @@
     } catch (error) {
       if (/gone away|404/.test(error.message)) {
         state.snap = null;
-        if (state.user) resumeOrStartMatch();
+        if (TRAINING) startMatch();
+        else if (state.user) resumeOrStartMatch();
       }
     }
   }
 
   function renderAll() {
+    renderCoach();
     renderPlayers();
     renderDice();
     renderLog();
@@ -1049,6 +1065,113 @@
     }
 
     svg.append(coastLayer, portLayer, tileLayer, numberLayer, roadLayer, buildingLayer, robberLayer, hitLayer);
+    renderCoachHighlight(svg, geo);
+  }
+
+  // ---------------------------------------------------------------- practice coach
+
+  async function requestHint() {
+    if (state.coachLoading || !state.snap || !state.snap.turn.humanTurn) return;
+    const id = gameId(), revision = state.snap.revision;
+    state.coachLoading = true;
+    state.coachError = "";
+    renderCoach();
+    try {
+      const result = await api("/api/coach", { game: id, revision });
+      if (gameId() === id && state.snap.revision === revision) {
+        state.coach = result;
+        state.coachHighlight = result.choices[0];
+        renderBoard();
+      }
+    } catch (error) {
+      if (gameId() === id && state.snap.revision === revision) state.coachError = error.message;
+    } finally {
+      state.coachLoading = false;
+      renderCoach();
+    }
+  }
+
+  function renderCoach() {
+    if (!TRAINING) return;
+    const snap = state.snap;
+    const reviews = snap?.coachReviews || [];
+    $("#reviewCount").textContent = reviews.length;
+    $("#coachHintTab").setAttribute("aria-selected", String(state.coachTab === "hint"));
+    $("#coachReviewTab").setAttribute("aria-selected", String(state.coachTab === "review"));
+    const content = $("#coachContent");
+    if (state.coachTab === "review") {
+      const matched = reviews.filter(r => r.matched).length;
+      content.innerHTML = reviews.length ? `
+        <div class="coach-summary"><b>${matched} / ${reviews.length}</b><span>decisions matched Clairo's top choice<br>Agreement is not an accuracy score.</span></div>
+        <button class="coach-secondary" id="exportReview">Download decision journal</button>
+        <div class="coach-journal">${[...reviews].reverse().map((r, i) => `
+          <details ${i === 0 ? "open" : ""}>
+            <summary><span class="coach-badge ${r.matched ? "match" : "explore"}">${r.matched ? "✓" : "↗"}</span>
+              <span>Turn ${r.turn} · ${r.matched ? "Matched Clairo" : "Compare alternatives"}<small>${escapeHtml(r.chosen.label)}</small></span></summary>
+            <p>Your choice was #${r.chosen.rank} in Clairo's preferences.</p>
+            ${!r.matched ? `<p><strong>Clairo preferred:</strong> ${escapeHtml(r.recommended.label)}</p>` : ""}
+            <p>${escapeHtml(r.chosen.fact)}</p>
+            ${!r.matched ? `<p class="coach-comparison">Alternative: ${escapeHtml(r.recommended.fact)}</p>` : ""}
+          </details>`).join("")}</div>` : `<div class="coach-empty"><b>Your decisions go here.</b><p>Make a move on the board. We'll compare it with Clairo before any dice are rolled. Forced actions are skipped.</p></div>`;
+      if ($("#exportReview")) $("#exportReview").onclick = () => {
+        const blob = new Blob([JSON.stringify({ seed: snap.config.seed, rules: "Clairo 1v1, 15 VP", note: "Policy preferences, not move-value grades", reviews }, null, 2)], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a"); a.href = url; a.download = `clairo-practice-${snap.config.seed}.json`; a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      };
+      return;
+    }
+    if (!snap) {
+      content.innerHTML = `<p>Preparing your practice board…</p>`;
+      return;
+    }
+    const last = reviews.at(-1);
+    let html = last ? `<div class="coach-last"><span class="coach-badge ${last.matched ? "match" : "explore"}">${last.matched ? "✓" : "↗"}</span><span>${last.matched ? "Your last choice matched Clairo." : "A different idea worth exploring."}<button id="seeDecision">Review your last decision →</button></span></div>` : "";
+    if (snap.turn.over) {
+      html += `<div class="coach-empty"><b>Practice complete.</b><p>Review your decisions, save your journal, or deal a new board.</p><button id="finishReview" class="coach-primary">Review decisions</button></div>`;
+    } else if (!snap.turn.humanTurn) {
+      html += `<div class="coach-empty"><b>Clairo is playing.</b><p>While you wait, think about your next build and the resources you need.</p></div>`;
+    } else if (!state.coach) {
+      const setupRoad = snap.turn.phase === "BUILD_INITIAL_ROAD";
+      html += `<div class="coach-empty"><b>${setupRoad ? "Where does this road lead?" : snap.turn.initial ? "Where would you build?" : "What's your plan this turn?"}</b><p>${setupRoad ? "Look beyond the next edge. Which open settlement site would this road help you reach?" : snap.turn.initial ? "Look at production, resource variety, and room to expand. Make your choice first, or ask for a hint." : "Pick a useful next build. Check what you can afford and what the opponent threatens."}</p>
+        <button id="hintBtn" class="coach-primary" ${state.coachLoading ? "disabled" : ""}>${state.coachLoading ? "Looking at your position…" : "Show Clairo's ideas"}</button>
+        ${state.coachError ? `<p role="alert">${escapeHtml(state.coachError)}</p>` : ""}</div>`;
+    } else {
+      html += `<div class="coach-ideas"><div class="coach-ideas-heading">${state.coach.forced ? "Only one legal action" : "Clairo's top ideas"}<span>Click to highlight</span></div>${state.coach.choices.slice(0, 3).map((a, i) => `
+        <button class="coach-choice ${state.coachHighlight?.index === a.index ? "selected" : ""}" data-coach-choice="${i}">
+          <span class="coach-rank">${i + 1}</span><span><b>${escapeHtml(a.label)}</b><small>Model preference ${(a.preference * 100).toFixed(1)}%</small></span>
+        </button>`).join("")}<p class="coach-fact">${escapeHtml((state.coachHighlight || state.coach.choices[0]).fact)}</p></div>`;
+    }
+    content.innerHTML = html;
+    if ($("#hintBtn")) $("#hintBtn").onclick = requestHint;
+    for (const id of ["seeDecision", "finishReview"]) if ($("#" + id)) $("#" + id).onclick = () => { state.coachTab = "review"; renderCoach(); };
+    for (const button of $$("[data-coach-choice]")) button.onclick = () => {
+      state.coachHighlight = state.coach.choices[Number(button.dataset.coachChoice)];
+      const modes = { BUILD_SETTLEMENT: "settlement", BUILD_CITY: "city", BUILD_ROAD: "road" };
+      if (modes[state.coachHighlight.type]) state.mode = modes[state.coachHighlight.type];
+      renderCoach(); renderBoard(); renderControls();
+    };
+  }
+
+  function renderCoachHighlight(svg, geo) {
+    const choice = state.coachHighlight;
+    if (!TRAINING || !choice || state.coach?.revision !== state.snap.revision) return;
+    let point;
+    if (["BUILD_SETTLEMENT", "BUILD_CITY"].includes(choice.type)) point = geo.nodes.get(choice.value);
+    if (choice.type === "BUILD_ROAD") {
+      const edge = geo.edges.get(edgeKey(choice.value));
+      if (edge) {
+        point = { x: (edge.a.x + edge.b.x) / 2, y: (edge.a.y + edge.b.y) / 2 };
+        svg.append(svgElement("line", { class: "coach-board-line", x1: edge.a.x, y1: edge.a.y, x2: edge.b.x, y2: edge.b.y }));
+      }
+    }
+    if (choice.type === "MOVE_ROBBER") point = geo.centers.get(coordKey(choice.value.coordinate));
+    if (!point) return;
+    const group = svgElement("g", { class: "coach-board-marker", "pointer-events": "none" });
+    group.append(svgElement("circle", { cx: point.x, cy: point.y, r: .28 }));
+    const label = svgElement("text", { x: point.x, y: point.y + .07, "text-anchor": "middle" });
+    label.textContent = choice.rank;
+    group.append(label); svg.append(group);
   }
 
   // ---------------------------------------------------------------- hand
@@ -1953,6 +2076,7 @@
   // ---------------------------------------------------------------- winner
 
   function updateWinnerRecordBanner() {
+    if (TRAINING) return;
     const el = $("#winnerRecord");
     if (!el || !$("#winnerModal").classList.contains("open")) return;
     if (state.user && state.stats) {
@@ -1998,7 +2122,7 @@
     nextLegBtn.classList.remove("hidden");
     rematchBtn.classList.add("hidden");
     $("#winnerModal").classList.add("open");
-    refreshMe();
+    if (!TRAINING) refreshMe();
   }
 
   function renderWinner() {
@@ -2060,6 +2184,9 @@
   // ---------------------------------------------------------------- boot
 
   function bind() {
+    $("#coachHintTab").onclick = () => { state.coachTab = "hint"; renderCoach(); };
+    $("#coachReviewTab").onclick = () => { state.coachTab = "review"; renderCoach(); };
+    $("#practiceReviewBtn").onclick = () => { closeAllModals(); state.coachTab = "review"; renderCoach(); };
     $("#authForm").addEventListener("submit", submitAuth);
     for (const tab of $$("[data-auth-tab]")) {
       tab.onclick = () => setAuthMode(tab.dataset.authTab);
@@ -2170,11 +2297,32 @@
   async function boot() {
     bind();
     await loadConfig();
-    await refreshMe();
-    if (!state.user) {
-      openAuthModal("login");
+    if (TRAINING) {
+      document.body.classList.add("training");
+      document.title = "Clairo · Practice room";
+      $("#coachPanel").classList.remove("hidden");
+      $("#practiceReviewBtn").classList.remove("hidden");
+      $("#accountBtn").classList.add("hidden");
+      $("#presetSelect").classList.add("hidden");
+      $("#trainingLink").textContent = "Play a match";
+      $("#trainingLink").href = "/";
+      $("#newGameBtn").textContent = "New board";
+      $(".brand-copy b").textContent = "CLAIRO / LEARN";
+      $(".brand-copy span").textContent = "1v1 · Untimed practice";
+      let restored = false;
+      const saved = localStorage.getItem("clairoPractice");
+      if (saved) try {
+        const snap = await api(`/api/state?game=${encodeURIComponent(saved)}`);
+        if (snap.training) { applySnapshot(snap); restored = true; }
+      } catch (_) {}
+      if (!restored) await startMatch();
     } else {
-      await resumeOrStartMatch();
+      await refreshMe();
+      if (!state.user) {
+      openAuthModal("login");
+      } else {
+        await resumeOrStartMatch();
+      }
     }
     const pollLoop = async () => {
       await poll();

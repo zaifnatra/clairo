@@ -99,6 +99,25 @@ class Bot:
         self.buf = _Buffers(self.spaces.size, self.version)
 
     @torch.no_grad()
+    def policy_scores(self, game) -> list[float]:
+        """Policy weights in playable-action order, without advancing search RNG.
+
+        These measure model preference, not move value or win-probability loss.
+        Use a separate buffer so coaching cannot overwrite search buffers.
+        """
+        fast = cpp.FastGame(game, 0)
+        b = _Buffers(self.spaces.size, self.version)
+        b.ensure(1)
+        fast.encode(fast.current_player_index, b.tiles[0], b.nodes[0], b.edges[0],
+                    b.players[0], b.glob[0], b.mask[0], self.version)
+        x = {k: torch.as_tensor(getattr(b, k)[:1], device=self.device)
+             for k in ("tiles", "nodes", "edges", "players", "glob")}
+        net = self.opening_net if game.is_initial_build_phase and self.opening_net is not None else self.actor
+        logits = net(**x, mask=torch.as_tensor(b.mask[:1], device=self.device).bool())[0][0]
+        indices = [self.spaces.space.index(a, game) for a in game.playable_actions]
+        return logits[indices].float().softmax(-1).cpu().tolist()
+
+    @torch.no_grad()
     def _network(self, fast, net=None) -> tuple[int, float]:
         """The network's own best move and win estimate."""
         b = self.buf
