@@ -1,5 +1,10 @@
 # Clairo
 
+**Live practice room:** [clairo-trainer.vercel.app](https://clairo-trainer.vercel.app)
+
+An untimed Catan trainer built on [jho925/clairo](https://github.com/jho925/clairo),
+with AI move suggestions, decision reviews, and browser-saved games. No sign-up required.
+
 ## Public deployment (Vercel Hobby)
 
 The repository includes a CPU-only Docker image and a Vercel Container configuration.
@@ -26,6 +31,9 @@ From a Vercel-authenticated terminal:
 ```sh
 vercel deploy --prod --env PORT=10000
 ```
+
+The public demo is deployed to the `clairo-trainer` project. Deployments currently
+use the CLI; GitHub pushes do not automatically publish a new version.
 
 To run the same image locally:
 
