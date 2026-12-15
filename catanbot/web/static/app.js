@@ -908,7 +908,6 @@
 
     // Colonist.io Twin-Pier Ports connecting directly to the exact 2 coastal vertices
     for (const port of geo.ports) {
-      const palette = port.resource ? RES[port.resource] : RES.ore;
       const group = svgElement("g", { class: "port" });
       for (const v of [port.a, port.b]) {
         group.append(svgElement("line", {
@@ -931,12 +930,17 @@
       coin.append(svgElement("circle", { class: "port-shadow", cx: 0, cy: .05, r: .42 }));
       coin.append(svgElement("circle", { class: "port-outer", cx: 0, cy: 0, r: .41 }));
       coin.append(svgElement("circle", { class: "port-rim", cx: 0, cy: 0, r: .36 }));
-      const iconSize = .34;
-      coin.append(svgElement("use", {
-        href: port.resource ? `#${palette.icon}` : "#i-port",
-        x: round(-iconSize / 2), y: -.30, width: iconSize, height: iconSize,
-        style: `color:${port.resource ? palette.lo : "#5a452a"}`,
-      }));
+      const label = svgElement("text", {
+        class: port.resource ? "port-label" : "port-label port-any",
+        x: 0, y: port.resource ? -7 : 0, transform: "scale(0.01)",
+      });
+      label.textContent = port.resource ? RES[port.resource].name.toUpperCase() : "?";
+      coin.append(label);
+      const title = svgElement("title");
+      title.textContent = port.resource
+        ? `Trade ${port.rate} ${RES[port.resource].name.toLowerCase()} for 1 resource`
+        : `Trade ${port.rate} of any one resource for 1 resource`;
+      group.append(title);
       const text = svgElement("text", { x: 0, y: 24, transform: "scale(0.01)" });
       text.textContent = `${port.rate}:1`;
       coin.append(text);

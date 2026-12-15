@@ -287,3 +287,9 @@
   .training .col-btn, .training .col-btn.end-btn { width: 48px; height: 58px; }
   .training .action-dock { gap: 6px; }
 }
+
+/* Plain port labels: a question mark means any resource. */
+.port-coin text.port-label,
+.training .port-coin text.port-label { font: 650 17px "Helvetica Neue", Arial, sans-serif; fill: #34483f; letter-spacing: .3px; }
+.port-coin text.port-any,
+.training .port-coin text.port-any { font-size: 34px; font-weight: 600; }
