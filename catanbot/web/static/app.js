@@ -431,7 +431,7 @@
       }
       applySnapshot(snap);
       if (TRAINING) localStorage.setItem("clairoPractice", snap.id);
-      toast(TRAINING ? "Untimed practice — place your first settlement." : "Game 1 of 2 — you play Red and go first.");
+      toast(TRAINING ? "Place your first settlement." : "Game 1 of 2 — you play Red and go first.");
     } catch (error) {
       toast(error.message, true);
       state.startupError = error.message;
@@ -753,7 +753,7 @@
       minX = Math.min(minX, port.point.x - .52); maxX = Math.max(maxX, port.point.x + .52);
       minY = Math.min(minY, port.point.y - .52); maxY = Math.max(maxY, port.point.y + .52);
     }
-    const pad = 0.28;
+    const pad = TRAINING ? 0.65 : 0.28;
     return { tiles, nodes, edges, ports, centers, minX: minX - pad, minY: minY - pad,
              width: maxX - minX + pad * 2, height: maxY - minY + pad * 2 };
   }
@@ -1132,7 +1132,7 @@
             ${!r.matched ? `<p><strong>Clairo preferred:</strong> ${escapeHtml(r.recommended.label)}</p>` : ""}
             <p>${escapeHtml(r.chosen.fact)}</p>
             ${!r.matched ? `<p class="coach-comparison">Alternative: ${escapeHtml(r.recommended.fact)}</p>` : ""}
-          </details>`).join("")}</div>` : `<div class="coach-empty"><b>Your decisions go here.</b><p>Make a move on the board. We'll compare it with Clairo before any dice are rolled. Forced actions are skipped.</p></div>`;
+          </details>`).join("")}</div>` : `<div class="coach-empty"><p>No decisions yet.</p></div>`;
       if ($("#exportReview")) $("#exportReview").onclick = () => {
         const blob = new Blob([JSON.stringify({ seed: snap.config.seed, rules: "Clairo 1v1, 15 VP", note: "Policy preferences, not move-value grades", reviews }, null, 2)], { type: "application/json" });
         const url = URL.createObjectURL(blob);
@@ -1149,21 +1149,20 @@
       return;
     }
     const last = reviews.at(-1);
-    let html = last ? `<div class="coach-last"><span class="coach-badge ${last.matched ? "match" : "explore"}">${last.matched ? "✓" : "↗"}</span><span>${last.matched ? "Your last choice matched Clairo." : "A different idea worth exploring."}<button id="seeDecision">Review your last decision →</button></span></div>` : "";
+    let html = last ? `<div class="coach-last"><span class="coach-badge ${last.matched ? "match" : "explore"}">${last.matched ? "✓" : "↗"}</span><span>${last.matched ? "Matched Clairo" : "Compare your last move"}<button id="seeDecision">Review →</button></span></div>` : "";
     if (snap.turn.over) {
       html += `<div class="coach-empty"><b>Practice complete.</b><p>Review your decisions, save your journal, or deal a new board.</p><button id="finishReview" class="coach-primary">Review decisions</button></div>`;
     } else if (!snap.turn.humanTurn) {
-      html += `<div class="coach-empty"><b>Clairo is playing.</b><p>While you wait, think about your next build and the resources you need.</p></div>`;
+      html += `<div class="coach-empty"><b>Clairo is playing…</b></div>`;
     } else if (!state.coach) {
-      const setupRoad = snap.turn.phase === "BUILD_INITIAL_ROAD";
-      html += `<div class="coach-empty"><b>${setupRoad ? "Where does this road lead?" : snap.turn.initial ? "Where would you build?" : "What's your plan this turn?"}</b><p>${setupRoad ? "Look beyond the next edge. Which open settlement site would this road help you reach?" : snap.turn.initial ? "Look at production, resource variety, and room to expand. Make your choice first, or ask for a hint." : "Pick a useful next build. Check what you can afford and what the opponent threatens."}</p>
-        <button id="hintBtn" class="coach-primary" ${state.coachLoading ? "disabled" : ""}>${state.coachLoading ? "Looking at your position…" : "Show Clairo's ideas"}</button>
+      html += `<div class="coach-empty">
+        <button id="hintBtn" class="coach-primary" ${state.coachLoading ? "disabled" : ""}>${state.coachLoading ? "Thinking…" : "Hint"}</button>
         ${state.coachError ? `<p role="alert">${escapeHtml(state.coachError)}</p>` : ""}</div>`;
     } else {
       html += `<div class="coach-ideas"><div class="coach-ideas-heading">${state.coach.forced ? "Only one legal action" : "Clairo's top ideas"}<span>Click to highlight</span></div>${state.coach.choices.slice(0, 3).map((a, i) => `
         <button class="coach-choice ${state.coachHighlight?.index === a.index ? "selected" : ""}" data-coach-choice="${i}">
-          <span class="coach-rank">${i + 1}</span><span><b>${escapeHtml(a.label)}</b><small>Model preference ${(a.preference * 100).toFixed(1)}%</small></span>
-        </button>`).join("")}<p class="coach-fact">${escapeHtml((state.coachHighlight || state.coach.choices[0]).fact)}</p></div>`;
+          <span class="coach-rank">${i + 1}</span><span><b>${escapeHtml(a.label.replace("Placed settlement at intersection ", "Settlement · ").replace("Built road on edge ", "Road · "))}</b><small>Preference ${(a.preference * 100).toFixed(1)}%</small></span>
+        </button>`).join("")}<details class="coach-details"><summary>Position details</summary><p class="coach-fact">${escapeHtml((state.coachHighlight || state.coach.choices[0]).fact)}</p></details></div>`;
     }
     content.innerHTML = html;
     if ($("#hintBtn")) $("#hintBtn").onclick = requestHint;
@@ -1450,7 +1449,7 @@
       return;
     }
     if (turn.movingRobber) {
-      panel.innerHTML = `<div class="dock-note">Click a highlighted hex to move the robber</div>`;
+      panel.innerHTML = `<div class="dock-note">Move robber · choose a hex</div>`;
       return;
     }
     if (turn.phase === "DECIDE_TRADE") {
@@ -1478,8 +1477,8 @@
     if (turn.initial) {
       const step = turn.phase === "BUILD_INITIAL_SETTLEMENT" ? "settlement" : "road";
       panel.innerHTML = `<div class="dock-note">${step === "settlement"
-        ? "Click a highlighted intersection to place your settlement"
-        : "Click a highlighted edge to place your road"}</div>`;
+        ? "Place settlement · choose a corner"
+        : "Place road · choose an edge"}</div>`;
       return;
     }
 
@@ -2334,7 +2333,6 @@
         $("#trainingLink").href = "https://github.com/zaifnatra/clairo";
         $("#trainingLink").target = "_blank";
         $("#trainingLink").rel = "noopener";
-        $(".coach-intro").textContent = "Take your time. Compare your decisions with Clairo. Your practice game is saved in this browser.";
       }
       $("#newGameBtn").textContent = "New board";
       $(".brand-copy b").textContent = "CLAIRO / LEARN";
