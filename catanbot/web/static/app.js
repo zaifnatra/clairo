@@ -62,11 +62,16 @@
     coachError: "",
     coachTab: "hint",
     coachHighlight: null,
+    stateless: false,
+    startupError: "",
   };
 
   // ---------------------------------------------------------------- fetch/poll
 
   async function api(path, body) {
+    if (state.stateless && body !== undefined && path !== "/api/new" && !body.resume && state.snap?.resume) {
+      body = { ...body, resume: state.snap.resume };
+    }
     const init = body === undefined ? { credentials: "same-origin" } : {
       method: "POST",
       credentials: "same-origin",
@@ -321,6 +326,7 @@
   async function loadConfig() {
     try {
       const cfg = await api("/api/config");
+      state.stateless = Boolean(cfg.stateless);
       state.presets = Array.isArray(cfg.presets) ? cfg.presets : [];
       renderPresetSelect();
     } catch (_) {}
@@ -402,6 +408,7 @@
     if (!state.user && !TRAINING) return openAuthModal("login");
     state.starting = true;
     const oldId = gameId();
+    state.startupError = "";
     closeAllModals();
     showLoadingBoard("Dealing board…");
     try {
@@ -427,9 +434,11 @@
       toast(TRAINING ? "Untimed practice — place your first settlement." : "Game 1 of 2 — you play Red and go first.");
     } catch (error) {
       toast(error.message, true);
+      state.startupError = error.message;
       $("#turnPillText").textContent = "Could not start match";
     } finally {
       state.starting = false;
+      renderCoach();
     }
   }
 
@@ -498,6 +507,16 @@
 
   function applySnapshot(snap) {
     if (!snap) return;
+    if (state.stateless && snap.resume) {
+      const previous = state.snap?.id === snap.id ? state.snap : null;
+      const reviews = new Map((previous?.coachReviews || []).map(r => [r.revision, r]));
+      for (const review of snap.coachReviews || []) reviews.set(review.revision, review);
+      snap.coachReviews = [...reviews.values()].sort((a, b) => a.revision - b.revision);
+      snap.events = [...(previous?.events || []), ...(snap.events || [])].slice(-90);
+      try {
+        localStorage.setItem("clairoPracticeSave", JSON.stringify({resume:snap.resume, reviews:snap.coachReviews, events:snap.events}));
+      } catch (_) { toast("Browser saving is unavailable. Download your decision journal before leaving.", true); }
+    }
     const changed = !state.snap || state.snap.id !== snap.id || state.snap.revision !== snap.revision;
     if (changed) {
       state.coach = null;
@@ -530,6 +549,7 @@
   }
 
   async function poll() {
+    if (state.stateless) return;
     if (!state.snap || state.snap.turn.over || state.busy || state.starting || $("#authModal").classList.contains("open")) return;
     try {
       const snap = await api(`/api/state?game=${encodeURIComponent(state.snap.id)}`);
@@ -1122,7 +1142,10 @@
       return;
     }
     if (!snap) {
-      content.innerHTML = `<p>Preparing your practice board…</p>`;
+      content.innerHTML = state.startupError
+        ? `<p role="alert">${escapeHtml(state.startupError)}</p><button id="retryStart" class="coach-primary">Try again</button>`
+        : `<p>Preparing your practice board…</p>`;
+      if ($("#retryStart")) $("#retryStart").onclick = startMatch;
       return;
     }
     const last = reviews.at(-1);
@@ -2306,15 +2329,30 @@
       $("#presetSelect").classList.add("hidden");
       $("#trainingLink").textContent = "Play a match";
       $("#trainingLink").href = "/";
+      if (state.stateless) {
+        $("#trainingLink").textContent = "Source code";
+        $("#trainingLink").href = "https://github.com/zaifnatra/clairo";
+        $("#trainingLink").target = "_blank";
+        $("#trainingLink").rel = "noopener";
+        $(".coach-intro").textContent = "Take your time. Compare your decisions with Clairo. Your practice game is saved in this browser.";
+      }
       $("#newGameBtn").textContent = "New board";
       $(".brand-copy b").textContent = "CLAIRO / LEARN";
       $(".brand-copy span").textContent = "1v1 · Untimed practice";
       let restored = false;
-      const saved = localStorage.getItem("clairoPractice");
+      let saved;
+      try { saved = localStorage.getItem(state.stateless ? "clairoPracticeSave" : "clairoPractice"); } catch (_) {}
       if (saved) try {
-        const snap = await api(`/api/state?game=${encodeURIComponent(saved)}`);
+        let snap;
+        if (state.stateless) {
+          const record = JSON.parse(saved);
+          snap = await api("/api/state", {resume:record.resume});
+          state.snap = {id:snap.id, revision:-1, coachReviews:record.reviews || [], events:record.events || []};
+        } else {
+          snap = await api(`/api/state?game=${encodeURIComponent(saved)}`);
+        }
         if (snap.training) { applySnapshot(snap); restored = true; }
-      } catch (_) {}
+      } catch (_) { toast("Couldn't restore the saved game. Starting a fresh board.", true); }
       if (!restored) await startMatch();
     } else {
       await refreshMe();
@@ -2329,7 +2367,7 @@
       const fast = state.snap && state.snap.bot && state.snap.bot.thinking;
       setTimeout(pollLoop, fast ? 380 : 850);
     };
-    setTimeout(pollLoop, 450);
+    if (!state.stateless) setTimeout(pollLoop, 450);
     setInterval(renderTimer, 100);
   }
 

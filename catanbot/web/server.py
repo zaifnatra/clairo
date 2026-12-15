@@ -20,6 +20,7 @@ from urllib.parse import parse_qs, urlparse
 
 from .game import BotConfig, GameSession, format_opening, parse_opening, parse_seed
 from .store import SESSION_TTL_SECONDS, WebStore
+from .demo import DemoBusy, DemoRuntime
 
 _REAL_GAME_SESSION = GameSession
 ROOT = Path(__file__).resolve().parents[2]
@@ -46,6 +47,7 @@ V53_FAST_SEARCH = (
 
 DEFAULT_SEARCH = V53_SEARCH
 DEFAULT_OPENING = "30,10,10,6"
+
 
 PRESETS = [
     dict(
@@ -177,6 +179,7 @@ class AppState:
         think_delay: float = 0.55,
         default_device: str | None = None,
         admin_key: str | None = None,
+        public_demo: bool = False,
     ) -> None:
         self.lock = threading.Lock()
         self.sessions: dict[str, GameSession] = {}
@@ -186,6 +189,9 @@ class AppState:
         self.think_delay = think_delay
         self.default_device = default_device or detect_default_device()
         self.admin_key = (admin_key or "").strip() or None
+        self.public_demo = public_demo
+        self.demo = (DemoRuntime(resolve_checkpoint(None), sibling_opener(resolve_checkpoint(None)), bot_factory)
+                     if public_demo else None)
 
     def _make_session(self, cfg: BotConfig, **kwargs) -> GameSession:
         if GameSession is _REAL_GAME_SESSION:
@@ -195,6 +201,8 @@ class AppState:
     def get(self, game_id: str, *, user: dict | None = None) -> GameSession:
         with self.lock:
             session = self.sessions.get(game_id)
+            if session is not None and session.closed:
+                session = None
         if session is not None:
             return session
         if user is not None and game_id:
@@ -312,6 +320,8 @@ class AppState:
         return None
 
     def new(self, body: dict, *, user: dict | None = None) -> GameSession:
+        if self.public_demo:
+            raise ValueError("use the request-scoped demo API")
         if body.get("training") is True:
             # Practice has no account result, paired match, or persistent ranked history.
             cfg = BotConfig(checkpoint=resolve_checkpoint(None), search="none", opening=None,
@@ -490,6 +500,10 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "clairo-web/2.0"
 
+    def setup(self) -> None:
+        super().setup()
+        self.connection.settimeout(30)
+
     @property
     def app(self) -> AppState:
         return self.server.app  # type: ignore[attr-defined]
@@ -512,6 +526,8 @@ class Handler(BaseHTTPRequestHandler):
         return morsel.value if morsel else None
 
     def _current_user(self) -> dict | None:
+        if self.app.public_demo:
+            return None
         return self.app.store.user_for_token(self._session_token())
 
     def _cookie_header(self, token: str | None) -> str:
@@ -546,7 +562,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _body(self) -> dict:
         length = int(self.headers.get("Content-Length", 0) or 0)
-        if length > 1_000_000:
+        if length < 0 or length > 1_000_000:
             raise ValueError("request too large")
         raw = self.rfile.read(length) if length else b"{}"
         value = json.loads(raw or b"{}")
@@ -569,6 +585,17 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         path = urlparse(self.path).path
         try:
+            if self.app.public_demo:
+                if path in ("/", "/index.html"):
+                    self.send_response(302)
+                    self.send_header("Location", "/train")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                if path == "/api/config":
+                    return self._json(dict(publicDemo=True, stateless=True, presets=[]))
+                if path.startswith("/api/") and path not in ("/api/health", "/api/me", "/api/state"):
+                    return self._error("not found", 404)
             if path == "/api/health":
                 return self._json(dict(ok=True, sessions=len(self.app.sessions)))
             if path == "/api/me":
@@ -636,7 +663,16 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         path = urlparse(self.path).path
         try:
+            if self.app.public_demo:
+                if path not in ("/api/new", "/api/state", "/api/coach", "/api/action", "/api/discard", "/api/close", "/api/resign"):
+                    self.close_connection = True
+                    return self._error("not found", 404)
+                if self.headers.get_content_type() != "application/json":
+                    self.close_connection = True
+                    return self._error("expected application/json", 415)
             body = self._body()
+            if self.app.public_demo:
+                return self._json(self.app.demo.call(path, body))
             if path == "/api/register":
                 user, token = self.app.store.register(
                     str(body.get("username") or ""),
@@ -697,6 +733,8 @@ class Handler(BaseHTTPRequestHandler):
                     pass
                 return self._json(dict(ok=True))
             return self._error("not found", 404)
+        except DemoBusy as error:
+            return self._error(str(error), 503)
         except KeyError as error:
             return self._error(error.args[0], 404)
         except (ValueError, OSError, RuntimeError) as error:
@@ -724,16 +762,18 @@ class Server(ThreadingHTTPServer):
 
 def main(argv=None) -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=8778)
-    parser.add_argument("--db", default=str(DEFAULT_DB), help="SQLite file for accounts and match history")
+    parser.add_argument("--host", default=os.environ.get("HOST", "127.0.0.1"))
+    parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8778")))
+    parser.add_argument("--db", default=os.environ.get("CLAIRO_DB", str(DEFAULT_DB)), help="SQLite file for accounts and match history")
+    parser.add_argument("--public-demo", action="store_true", default=os.environ.get("CLAIRO_PUBLIC_DEMO") == "1")
     parser.add_argument("--device", default="auto", choices=("auto", "cpu", "mps", "cuda"), help="inference device for Clairo")
     parser.add_argument("--admin-key", default=os.environ.get("CLAIRO_ADMIN_KEY", ""), help="secret key for private /scores dashboard")
     parser.add_argument("--open", action="store_true", help="open the page in the default browser")
     args = parser.parse_args(argv)
 
     default_device = detect_default_device() if args.device == "auto" else args.device
-    app = AppState(db_path=args.db, default_device=default_device, admin_key=args.admin_key)
+    app = AppState(db_path=args.db, default_device=default_device, admin_key=args.admin_key,
+                   public_demo=args.public_demo)
     server = Server((args.host, args.port), app)
     url = f"http://{args.host}:{args.port}/"
     print(f"catanbot web at {url}", flush=True)

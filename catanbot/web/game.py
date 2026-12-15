@@ -225,6 +225,7 @@ class GameSession:
         bot_factory=None,
         existing_bot=None,
         think_delay: float = 0.55,
+        background_bot: bool = True,
         roll_timeout: float | None = ROLL_TIMEOUT_SECONDS,
         turn_timeout: float | None = TURN_TIMEOUT_SECONDS,
         setup_timeout: float | None = None,
@@ -241,7 +242,7 @@ class GameSession:
     ) -> None:
         if config.human_seat not in (0, 1):
             raise ValueError("human_seat must be 0 or 1")
-        self.id = game_id or uuid.uuid4().hex[:12]
+        self.id = game_id or uuid.uuid4().hex
         self.config = config
         self.seed = config.seed
         self.human_seat = int(config.human_seat)
@@ -254,6 +255,7 @@ class GameSession:
         self._on_change = on_change
         self._match_provider = match_provider
         self.think_delay = think_delay
+        self.background_bot = background_bot
         self.roll_timeout = roll_timeout
         self.turn_timeout = turn_timeout
         self.setup_timeout = (
@@ -529,6 +531,8 @@ class GameSession:
 
     def tick(self) -> None:
         """Start the bot thread if it is the bot's move and nothing is running."""
+        if not self.background_bot:
+            return
         with self.lock:
             self._expire_if_due_unlocked()
             self._sync_timer_unlocked()

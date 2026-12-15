@@ -11,3 +11,6 @@ __pycache__/
 *.sqlite3-*
 .DS_Store
 .pytest_cache/
+.vercel/
+.env.local
+.env.*.local

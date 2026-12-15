@@ -1,5 +1,43 @@
 # Clairo
 
+## Public deployment (Vercel Hobby)
+
+The repository includes a CPU-only Docker image and a Vercel Container configuration.
+Container Runtime is a Vercel beta; choose **Container** as the project framework.
+Set the Vercel project environment variable **PORT=10000** (the app's exposed port).
+Use a personal **Hobby** team; no paid service or model API is required.
+
+The Docker image defaults to `CLAIRO_PUBLIC_DEMO=1`. In this mode:
+
+- `/` opens the practice room with no account required.
+- The browser saves a seed and legal move history in local storage. Each request
+  reconstructs the position, so games survive container restarts and requests can
+  reach different instances. Keep using the same browser to resume a game.
+- AI turns complete before the response; no background job or periodic browser
+  polling is needed. Model inference is serialized within each instance.
+- Only practice endpoints are exposed. Custom checkpoint paths, full search,
+  accounts, and match records are disabled. The replay is intentionally unranked
+  and editable by its owner; it is not an authoritative competitive game record.
+- Journals are stored in the browser and can be downloaded. Clearing browser
+  storage clears those saves. No database subscription is needed.
+
+From a Vercel-authenticated terminal:
+
+```sh
+vercel deploy --prod --env PORT=10000
+```
+
+To run the same image locally:
+
+```sh
+docker build -t clairo .
+docker run --rm -p 10000:10000 clairo
+```
+
+Health endpoint: `/api/health`. The Docker build compiles the native engine and
+runs the engine and replay tests before creating the final image. Hobby quotas
+and container cold starts still apply; this is a portfolio demo.
+
 ## Practice room (local trainer prototype)
 
 Open **http://127.0.0.1:8778/train** after starting the server. No account is needed.

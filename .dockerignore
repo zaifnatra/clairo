@@ -1,0 +1,16 @@
+*
+!Dockerfile
+!simulator/
+!simulator/**
+!catanbot/
+!catanbot/**
+!weights/
+!weights/**
+!tests/
+!tests/**
+!LICENSE
+!README.md
+**/__pycache__/
+**/*.pyc
+**/build/
+**/.venv/

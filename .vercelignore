@@ -1,0 +1,10 @@
+.git
+.venv
+.github
+data
+runs
+artifacts
+**/build
+**/__pycache__
+**/*.pyc
+.env*
