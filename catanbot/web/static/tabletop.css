@@ -1,0 +1,153 @@
+/* A restrained tabletop finish, layered over the shared game layout. */
+.training {
+  --font: "Helvetica Neue", "Segoe UI", Arial, sans-serif;
+  --ink: #29312d;
+  --muted: #747a70;
+  --sidebar-bg: #eeece4;
+  --line: #d9d7cc;
+  --red: #b74f3c;
+  --red-lo: #86392f;
+  --blue: #477c9b;
+  --blue-lo: #31596f;
+  --green: #527059;
+  --green-lo: #3c5642;
+  --gold: #baa365;
+  font-weight: 400;
+}
+.training .arena { background: #284851; }
+.training .arena::before { opacity: .035; }
+.training .topbar { border-bottom: 1px solid #ffffff12; padding-top: 10px; padding-bottom: 10px; }
+.training .brand { background: none; border: 0; box-shadow: none; padding-left: 4px; }
+.training .brand-hex { display: none; }
+.training .brand-copy b { color: #f1eee3; font-size: 14px; letter-spacing: .18em; font-weight: 500; }
+.training .brand-copy span { color: #b6c4c4; font-size: 8px; font-weight: 400; letter-spacing: .12em; margin-top: 4px; }
+.training .match-pill { background: none; border: 0; box-shadow: none; color: #becdcd; font-weight: 400; padding: 4px; }
+.training .hud-btn { border: 1px solid #b6c4c43d; border-radius: 3px; background: #ffffff08; box-shadow: none; color: #e2e8e5; font-weight: 400; font-size: 11px; }
+.training .hud-btn:hover { background: #ffffff18; transform: none; }
+.training .turn-banner { background: none; border: 0; color: #e5e9e4; }
+.training .turn-banner-row { font-weight: 400; }
+.training .turn-banner .dot { width: 6px; height: 6px; background: #9caf8b; box-shadow: none; }
+.training .sidebar { background: #f2f0e9; border-color: #c8cec5; box-shadow: none; }
+.training .sidebar-section { border-color: #deded3; }
+.training .log-section { background: #f2f0e9; }
+.training .log-head { border-bottom: 1px solid #deded3; }
+.training .log-head h3 { font-size: 10px; font-weight: 500; letter-spacing: .12em; color: #777c72; }
+.training .log { font-size: 11px; font-weight: 400; color: #646d64; }
+.training .log b, .training .log strong { font-weight: 500; }
+.training .resign-link { border: 0; background: none; color: #8b675e; font-weight: 400; }
+.training .coach-tabs button { font-size: 12px; font-weight: 500; border-bottom-width: 2px; }
+.training .coach-tabs span { background: #e4e6dc; font-weight: 400; }
+.training .coach-primary, .training .coach-secondary { border: 1px solid #ccd0c3; border-radius: 3px; font-weight: 500; background: #e6e9df; color: #3d5144; }
+.training .coach-primary:hover { background: #dce3d5; }
+.training .coach-last { background: none; border: 0; border-bottom: 1px solid #deded3; border-radius: 0; padding: 0 0 8px; font-weight: 400; }
+.training .coach-last button { font-weight: 400; color: #66725e; }
+.training .coach-badge { background: #e1e6d8; color: #62724e; border-radius: 2px; width: 18px; height: 18px; font-weight: 400; }
+.training .coach-ideas-heading { font-size: 12px; font-weight: 500; }
+.training .coach-choice { background: transparent; border: 1px solid #d8dace; border-radius: 3px; }
+.training .coach-choice.selected { background: #e7ecdf; border-color: #97a78c; box-shadow: none; }
+.training .coach-choice b { font-weight: 500; }
+.training .coach-choice small { font-size: 10px; color: #7b8478; }
+.training .coach-rank { background: none; border-radius: 0; font-weight: 400; font-size: 12px; }
+.training .coach-footnote { font-size: 9px; color: #93978b; }
+.training .coach-fact, .training .coach-journal details { background: #eceee4; border-radius: 3px; }
+.training .coach-journal summary { font-weight: 500; }
+.training .players-section { background: #e7e8df; }
+.training .player-card { background: #f2f1ea; border: 1px solid #d6d8cc; border-radius: 3px; box-shadow: none; }
+.training .player-card.active { background: #faf9f2; border-color: #aab2a2; box-shadow: none; }
+.training .player-card::before { width: 3px; }
+.training .avatar { background: var(--p-color); border-radius: 2px; box-shadow: none; font-weight: 500; }
+.training .player-name { font-weight: 500; }
+.training .player-name .tag { font-weight: 400; background: none; color: #858a7c; }
+.training .p-stat { border: 0; background: none; font-weight: 400; color: #6c7769; }
+.training .player-vp, .training .player-card.active .player-vp { background: none; border: 0; border-left: 1px solid #deded3; border-radius: 0; }
+.training .player-vp b { font-weight: 400; }
+.training .player-vp span { font-weight: 400; }
+.training .bottom-dock { background: #213c44; border-top: 1px solid #ffffff12; }
+.training .hand-dock, .training .dice-dock, .training .controls-dock { background: none; border: 0; padding: 3px; border-radius: 0; box-shadow: none; }
+.training .resource-card { border-radius: 2px; border: 1px solid #e9e7d176; background: var(--card-lo); }
+.training .resource-card:not(.empty):hover, .training .dev-mini-card.playable:hover { transform: translateY(-2px); }
+.training .resource-card.empty { opacity: .45; filter: none; }
+.training .resource-card .rc-icon { color: #eee9d8; filter: none; width: 17px; height: 17px; }
+.training .resource-card .rc-name { font-weight: 400; letter-spacing: .04em; border-radius: 0; background: #0000000d; }
+.training .resource-card .rc-count, .training .dev-mini-count { background: #e7e7d9; color: #35453e; border: 0; box-shadow: none; border-radius: 2px; font-weight: 500; top: -3px; right: -3px; }
+.training .dev-mini-card { background: #686785; box-shadow: none; border: 1px solid #c7c3cf; border-radius: 2px; }
+.training .dev-mini-card .dev-mini-name { font-weight: 400; }
+.training .dice-dock.clickable { animation: none; background: #ffffff0a; cursor: pointer; }
+.training .die-cube { background: #e7e5d9; border: 1px solid #bebfb4; border-radius: 3px; box-shadow: none; }
+.training .die-pip { background: #4a554e; width: 3px; height: 3px; }
+.training .die-cube.seven { background: #e9ded3; border-color: #b29a88; }
+.training .die-cube.seven .die-pip { background: #995c46; }
+.training .dice-sum-badge span { color: #b9c6c2; font-weight: 400; }
+.training .dice-sum-badge b { color: #dfdfd0; font-weight: 500; }
+.training .dock-note { color: #c6d1cc; font-weight: 400; }
+.training .col-btn { border-radius: 3px; border: 1px solid #a8b7ae61; background: #e5e8dd; box-shadow: none; }
+.training .col-btn:hover:not(:disabled) { transform: none; background: #f2f2e7; box-shadow: none; }
+.training .col-btn .cb-lbl, .training .col-btn .cb-left { font-weight: 500; }
+.training .col-btn.end-btn, .training .col-cta { background: #657d62; border: 1px solid #9baa8a; border-radius: 3px; color: #f6f4e9; box-shadow: none; font-weight: 500; }
+.training .col-btn.end-btn:hover:not(:disabled), .training .col-cta:hover:not(:disabled) { background: #748c6d; box-shadow: none; transform: none; }
+.training .island-shallows { fill: #527780; }
+.training .island-sand { fill: #c2b594; stroke: #9b957e; stroke-width: .025; filter: none; }
+.training .hex { stroke: #d3c7a6; stroke-width: .035; }
+.training .hex-inner-ring { stroke: #394c3b; stroke-opacity: .3; stroke-width: .012; }
+.training .hex-shine { display: none; }
+.training .terrain-detail { pointer-events: none; }
+.training .number-token { filter: drop-shadow(0 .015px .02px #25372d55); }
+.training .number-token circle.chit-bg { fill: #eee7d3; stroke: #a79e84; stroke-width: .018; }
+.training .number-token circle.chit-ring { stroke: #bcb59f; stroke-width: .008; }
+.training .number-token text { font-family: Georgia, serif; font-size: 29px; font-weight: 600; letter-spacing: -1px; fill: #30392d; }
+.training .number-token.hot text, .training .number-token.hot .pip { fill: #9c4433; }
+.training .number-token .pip { fill: #586149; }
+.training .number-token.rolled circle.chit-bg { fill: #f3e6ba; stroke: #a48d54; stroke-width: .035; filter: none; }
+.training .port-coin circle.port-shadow { fill: #102d3333; }
+.training .port-coin circle.port-outer { fill: #ddd9c4; stroke: #8e927d; stroke-width: .02; }
+.training .port-coin circle.port-rim { stroke: #b7b8a0; stroke-width: .01; }
+.training .port-coin text { font-family: Georgia, serif; font-weight: 500; font-size: 21px; fill: #444e3e; }
+.training .port-pier { stroke: #98876a; stroke-width: .04; }
+.training .port-pier-hi { stroke: #c4b897; stroke-width: .012; }
+.training .road-outline { stroke: #293831; stroke-width: .17; stroke-linecap: butt; }
+.training .road-body { stroke-width: .12; stroke-linecap: butt; }
+.training .road-sheen { stroke-width: .018; stroke-linecap: butt; opacity: .5; }
+.training .building-group { filter: drop-shadow(.02px .03px .015px #132d3855); }
+.training .building-stroke { stroke: #354033; stroke-width: .018; stroke-linejoin: miter; }
+.training .legal-node .halo-outer { fill: #ece5c2bb; stroke: #eee6be; stroke-width: .018; animation: none; filter: none; }
+.training .legal-node .halo-core { fill: #6a7f58; opacity: .6; }
+.training .legal-edge .edge-glow, .training .legal-edge .edge-inner, .training .robber-target .robber-hex-fill { animation: none; }
+.training .robber-target .robber-hex-fill { stroke: #ded4a0; fill: #ded4a01a; stroke-width: .04; }
+.training .robber-badge { filter: none; }
+.training .robber-badge circle { fill: #ddd4a6; stroke: #6e7253; stroke-width: .02; }
+.training .toast { border-radius: 3px; font-weight: 400; box-shadow: none; font-size: 11px; }
+.training .modal-card, .training .costs-popover { border-radius: 5px; background: #f4f2e9; }
+.training .log-text { font-weight: 400; color: #5b655c; }
+.training .log-mark { border-radius: 2px; font-weight: 500; }
+.training .log-card { border-radius: 1px; box-shadow: none; border-width: 1px; }
+/* Blue marks the selected hint; neutral outlines mark other legal targets. */
+.training .robber-target .robber-hex-fill,
+.training .robber-target.steal .robber-hex-fill,
+.training .robber-target.self-block .robber-hex-fill { fill: transparent; stroke: #e7e0c7; stroke-width: .025; }
+.training .robber-blocked-scrim { fill: #14272b40; }
+.training .coach-target-outline { fill: none; stroke: #ffffff; stroke-width: .11; stroke-linejoin: round; }
+.training .coach-target-line { fill: #1765ad12; stroke: #1765ad; stroke-width: .06; stroke-linejoin: round; }
+.training .coach-board-marker rect { fill: #1765ad; stroke: #ffffff; stroke-width: .025; }
+.training .coach-board-marker text { fill: white; font: 600 .21px var(--font); }
+.training .coach-board-line { stroke: #1765ad; }
+.training .coach-choice.selected { background: #eaf1f7; border-color: #1765ad; box-shadow: inset 3px 0 #1765ad; }
+.training .coach-choice.selected .coach-rank { color: #1765ad; font-weight: 600; }
+.training .coach-badge:empty { display: none; }
+/* Terrain carries the color; the surrounding interface stays quiet. */
+.training .terrain-detail { opacity: .75; }
+.training .terrain-resource-mark { pointer-events: none; color: #f8f2d9; filter: drop-shadow(0 .012px .012px #21352b66); }
+.training .terrain-wheat { color: #634f1e; }
+.training .terrain-sheep { color: #fffdf2; }
+.training .terrain-ore { color: #eff2f0; }
+.training .terrain-desert { color: #7a663d; }
+.training .building-stroke { stroke: #1f2d2d; stroke-width: .025; }
+.training .road-outline { stroke: #24383c; stroke-width: .19; }
+.training .road-body { stroke-width: .14; }
+.training .resource-card { background: var(--card-hi); }
+.training .number-token text { font-size: 32px; fill: #20291f; }
+.training .number-token.hot text { fill: #a33e2b; }
+.training .robber-badge { display: none; }
+.training .robber-blocked-scrim { fill: #14272b24; }
+.training .robber-target .robber-hex-fill,
+.training .robber-target.steal .robber-hex-fill,
+.training .robber-target.self-block .robber-hex-fill { stroke: #fff6dc; stroke-width: .035; stroke-dasharray: .09 .05; }

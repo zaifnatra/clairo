@@ -5,16 +5,16 @@
   const $$ = (selector) => [...document.querySelectorAll(selector)];
   const RESOURCES = ["wood", "brick", "sheep", "wheat", "ore"];
   const RES = {
-    wood:  { name: "Wood",  hi: "#37963e", lo: "#1d5d24", icon: "i-wood" },
-    brick: { name: "Brick", hi: "#e06740", lo: "#b44120", icon: "i-brick" },
-    sheep: { name: "Sheep", hi: "#97d24a", lo: "#6ca525", icon: "i-sheep" },
-    wheat: { name: "Wheat", hi: "#f6c940", lo: "#d59a18", icon: "i-wheat" },
-    ore:   { name: "Ore",   hi: "#8d9ba8", lo: "#5b6976", icon: "i-ore" },
-    desert:{ name: "Desert",hi: "#ebd6a0", lo: "#ceb372", icon: "i-desert" },
+    wood:  { name: "Wood",  hi: "#568a50", lo: "#2d603b", icon: "i-wood" },
+    brick: { name: "Brick", hi: "#d28b5a", lo: "#ac603f", icon: "i-brick" },
+    sheep: { name: "Sheep", hi: "#b8cb79", lo: "#8ba75a", icon: "i-sheep" },
+    wheat: { name: "Wheat", hi: "#ebca63", lo: "#cc9e38", icon: "i-wheat" },
+    ore:   { name: "Ore",   hi: "#a9b9bf", lo: "#748a96", icon: "i-ore" },
+    desert:{ name: "Desert",hi: "#d8c9a1", lo: "#bbab82", icon: "i-desert" },
   };
   const PLAYER = {
-    red:  { hi: "#f14f46", lo: "#be261f", name: "Red" },
-    blue: { hi: "#2e96f0", lo: "#1462b0", name: "Blue" },
+    red:  { hi: "#c74e36", lo: "#86392f", name: "Red" },
+    blue: { hi: "#3383af", lo: "#31596f", name: "Blue" },
   };
   const DEV = {
     KNIGHT: { name: "Knight", icon: "i-knight" },
@@ -773,6 +773,22 @@
 
   function round(value) { return Math.round(value * 10000) / 10000; }
 
+  // Original vector terrain, kept sharp at every board size.
+  function terrainPatterns() {
+    const hills = '<path d="M-10 52 Q18 25 46 47 T110 38 M-10 72 Q23 43 56 63 T110 53 M-10 91 Q23 67 54 82 T110 73" fill="none" stroke="#f3ecd6" stroke-opacity=".22" stroke-width="1.2"/>';
+    const trees = [[15,27,12],[35,17,16],[58,29,12],[76,15,17],[89,43,13],[23,63,16],[49,55,18],[70,74,16],[9,88,17],[39,93,16]].map(([x,y,h]) => `<path d="M${x} ${y-h}l${h*.42} ${h*.7}h-${h*.2}l${h*.3} ${h*.5}h-${h*1.04}l${h*.3}-${h*.5}h-${h*.2}Z" fill="#233f30" opacity=".65"/><path d="M${x} ${y-h}v${h*1.3}" stroke="#bcc3a0" stroke-opacity=".25" stroke-width=".8"/>`).join('');
+    const fields = Array.from({length:13},(_,i)=>`<path d="M${-35+i*11} 110L${15+i*7} -10" stroke="${i%2 ? '#866b35' : '#f5df9c'}" stroke-opacity=".38" stroke-width="2"/>`).join('');
+    const scenes = {
+      wood: hills + trees,
+      wheat: fields + '<path d="M0 38Q45 53 100 28M0 78Q50 91 100 62" fill="none" stroke="#a08447" stroke-width="3"/>',
+      sheep: hills + '<path d="M-5 80Q32 12 105 20M-5 91Q42 31 105 38" fill="none" stroke="#496845" stroke-opacity=".24" stroke-width="13"/>' + [[24,34],[72,61],[38,82]].map(([x,y])=>`<ellipse cx="${x}" cy="${y}" rx="3.5" ry="2.3" fill="#eee9d8"/><circle cx="${x+3.5}" cy="${y+.5}" r="1.1" fill="#484e3a"/>`).join(''),
+      ore: '<path d="M-10 80L27 11 52 61 75 3 112 81Z" fill="#59696b"/><path d="M27 11L23 49 5 80H52ZM75 3L69 47 51 81H112Z" fill="#7e8c89"/><path d="M27 11L39 35 29 30 23 37 16 32ZM75 3L89 32 77 24 69 33 60 30Z" fill="#d4d6c8"/><path d="M-10 94L20 62 52 97 82 55 111 95" fill="#687976"/>',
+      brick: '<path d="M-5 32L25 19 59 29 85 10 105 24V50L69 65 28 48-5 59Z" fill="#81513c" opacity=".6"/><path d="M-5 59L28 48 69 65 105 50M-5 68L30 58 69 75 105 60M-5 79L28 68 70 87 105 73" fill="none" stroke="#e0b08a" stroke-width="3" stroke-opacity=".6"/>',
+      desert: '<path d="M-10 39Q20 12 53 42T110 35M-10 66Q20 39 53 69T110 62M-10 93Q20 66 53 96T110 89" fill="none" stroke="#947c53" stroke-opacity=".3" stroke-width="2"/>',
+    };
+    return Object.entries(scenes).map(([key, scene]) => `<pattern id="terrain-${key}" width="1" height="1" viewBox="0 0 100 100" preserveAspectRatio="none">${scene}</pattern>`).join('');
+  }
+
   function renderBoard() {
     const snap = state.snap;
     if (!snap) return;
@@ -786,6 +802,7 @@
 
     const defs = svgElement("defs");
     defs.innerHTML = `
+      ${TRAINING ? terrainPatterns() : ""}
       <linearGradient id="tileShine" x1="0" y1="0" x2="0" y2="1">
         <stop offset="0" stop-color="#ffffff" stop-opacity=".24"/>
         <stop offset=".52" stop-color="#ffffff" stop-opacity=".03"/>
@@ -842,12 +859,23 @@
       group.append(svgElement("polygon", {
         class: "hex-inner-ring", points: pointsAttr(scalePts(center, corners, .955)),
       }));
+      if (TRAINING) {
+        group.append(svgElement("polygon", {
+          class: "terrain-detail", points: pointsAttr(scalePts(center, corners, .97)),
+          fill: `url(#terrain-${resource})`,
+        }));
+        group.append(svgElement("use", {
+          href: `#${RES[resource].icon}`, class: `terrain-resource-mark terrain-${resource}`,
+          x: center.x - .22, y: center.y - .67, width: .44, height: .44,
+        }));
+      } else {
       const sceneSize = 1.48;
       group.append(svgElement("use", {
         href: `#tile-${resource}`, class: "hex-scene",
         x: round(center.x - sceneSize / 2), y: round(center.y - sceneSize * .56),
         width: sceneSize, height: sceneSize,
       }));
+      }
       tileLayer.append(group);
 
       if (tile.number != null) {
@@ -1126,7 +1154,7 @@
         <button class="coach-secondary" id="exportReview">Download decision journal</button>
         <div class="coach-journal">${[...reviews].reverse().map((r, i) => `
           <details ${i === 0 ? "open" : ""}>
-            <summary><span class="coach-badge ${r.matched ? "match" : "explore"}">${r.matched ? "✓" : "↗"}</span>
+            <summary><span class="coach-badge ${r.matched ? "match" : "explore"}">${r.matched ? "✓" : ""}</span>
               <span>Turn ${r.turn} · ${r.matched ? "Matched Clairo" : "Compare alternatives"}<small>${escapeHtml(r.chosen.label)}</small></span></summary>
             <p>Your choice was #${r.chosen.rank} in Clairo's preferences.</p>
             ${!r.matched ? `<p><strong>Clairo preferred:</strong> ${escapeHtml(r.recommended.label)}</p>` : ""}
@@ -1149,7 +1177,7 @@
       return;
     }
     const last = reviews.at(-1);
-    let html = last ? `<div class="coach-last"><span class="coach-badge ${last.matched ? "match" : "explore"}">${last.matched ? "✓" : "↗"}</span><span>${last.matched ? "Matched Clairo" : "Compare your last move"}<button id="seeDecision">Review →</button></span></div>` : "";
+    let html = last ? `<div class="coach-last"><span class="coach-badge ${last.matched ? "match" : "explore"}">${last.matched ? "✓" : ""}</span><span>${last.matched ? "Matched Clairo" : "Compare your last move"}<button id="seeDecision">Review</button></span></div>` : "";
     if (snap.turn.over) {
       html += `<div class="coach-empty"><b>Practice complete.</b><p>Review your decisions, save your journal, or deal a new board.</p><button id="finishReview" class="coach-primary">Review decisions</button></div>`;
     } else if (!snap.turn.humanTurn) {
@@ -1161,7 +1189,7 @@
     } else {
       html += `<div class="coach-ideas"><div class="coach-ideas-heading">${state.coach.forced ? "Only one legal action" : "Clairo's top ideas"}<span>Click to highlight</span></div>${state.coach.choices.slice(0, 3).map((a, i) => `
         <button class="coach-choice ${state.coachHighlight?.index === a.index ? "selected" : ""}" data-coach-choice="${i}">
-          <span class="coach-rank">${i + 1}</span><span><b>${escapeHtml(a.label.replace("Placed settlement at intersection ", "Settlement · ").replace("Built road on edge ", "Road · "))}</b><small>Preference ${(a.preference * 100).toFixed(1)}%</small></span>
+          <span class="coach-rank">${i + 1}</span><span><b>${escapeHtml(a.label.replace("Placed settlement at intersection ", "Settlement · ").replace("Built road on edge ", "Road · ").replace("Move robber to ", "Robber · "))}</b><small>Preference ${(a.preference * 100).toFixed(1)}%</small></span>
         </button>`).join("")}<details class="coach-details"><summary>Position details</summary><p class="coach-fact">${escapeHtml((state.coachHighlight || state.coach.choices[0]).fact)}</p></details></div>`;
     }
     content.innerHTML = html;
@@ -1187,10 +1215,27 @@
         svg.append(svgElement("line", { class: "coach-board-line", x1: edge.a.x, y1: edge.a.y, x2: edge.b.x, y2: edge.b.y }));
       }
     }
-    if (choice.type === "MOVE_ROBBER") point = geo.centers.get(coordKey(choice.value.coordinate));
+    if (choice.type === "MOVE_ROBBER") {
+      const targetKey = coordKey(choice.value.coordinate);
+      const tile = geo.tiles.find(entry => coordKey(entry.tile.coord) === targetKey);
+      if (tile) {
+        const corners = tile.corners.map(p => ({
+          x: tile.center.x + (p.x - tile.center.x) * .88,
+          y: tile.center.y + (p.y - tile.center.y) * .88,
+        }));
+        const outline = svgElement("g", {class: "coach-tile-highlight", "pointer-events": "none",
+          "data-coach-coordinate": targetKey, "aria-label": choice.label});
+        outline.append(svgElement("polygon", {class: "coach-target-outline", points: pointsAttr(corners)}));
+        outline.append(svgElement("polygon", {class: "coach-target-line", points: pointsAttr(corners)}));
+        svg.append(outline);
+        // Keep the rank above and right of the number chit and robber target.
+        point = {x: tile.center.x + .43, y: tile.center.y - .55};
+      }
+    }
     if (!point) return;
     const group = svgElement("g", { class: "coach-board-marker", "pointer-events": "none" });
-    group.append(svgElement("circle", { cx: point.x, cy: point.y, r: .28 }));
+    group.append(svgElement("rect", { x: point.x - .18, y: point.y - .18,
+      width: .36, height: .36, rx: .04 }));
     const label = svgElement("text", { x: point.x, y: point.y + .07, "text-anchor": "middle" });
     label.textContent = choice.rank;
     group.append(label); svg.append(group);
@@ -2335,8 +2380,8 @@
         $("#trainingLink").rel = "noopener";
       }
       $("#newGameBtn").textContent = "New board";
-      $(".brand-copy b").textContent = "CLAIRO / LEARN";
-      $(".brand-copy span").textContent = "1v1 · Untimed practice";
+      $(".brand-copy b").textContent = "CLAIRO";
+      $(".brand-copy span").textContent = "CATAN PRACTICE";
       let restored = false;
       let saved;
       try { saved = localStorage.getItem(state.stateless ? "clairoPracticeSave" : "clairoPractice"); } catch (_) {}

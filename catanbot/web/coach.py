@@ -24,7 +24,15 @@ def describe(action: dict, board: dict) -> tuple[str, str]:
     if kind == "MOVE_ROBBER":
         tile = next((t for t in board["tiles"] if t["coord"] == value["coordinate"]), None)
         if tile:
-            label += f' to {tile["number"] or "desert"} {tile["resource"] or ""}'
+            # Match the UI's axial projection: r increases downward, q rightward.
+            land = [t for t in board["tiles"] if t["kind"] == "land"]
+            rows = sorted({t["coord"][1] for t in land})
+            row = rows.index(tile["coord"][1]) + 1
+            across = sorted((t for t in land if t["coord"][1] == tile["coord"][1]),
+                            key=lambda t: t["coord"][0])
+            column = next(i for i, t in enumerate(across, 1) if t["coord"] == tile["coord"])
+            label = f'Move robber to {tile["number"] or "desert"} {tile["resource"] or ""}'.strip()
+            label += f" · row {row}, tile {column}"
         return label.strip(), "The robber blocks this hex for both players. Compare the opponent's production you deny with your own production you block."
     facts = {
         "MARITIME_TRADE": "Check what this trade lets you build immediately. A better port rate spends fewer cards; a trade without a follow-up may reduce your options.",

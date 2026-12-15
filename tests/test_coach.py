@@ -87,6 +87,16 @@ class CoachTests(unittest.TestCase):
         self.assertIn("12 production pips across 3 resource types", fact)
         self.assertIn("intersection 1", label)
 
+    def test_duplicate_robber_tiles_have_distinct_locations(self):
+        board = {"tiles": [dict(coord=c, kind="land", number=8, resource="wood")
+                           for c in ([0, -2, 2], [1, -2, 1], [-1, 2, -1])]}
+        def label(coord):
+            return describe(dict(type="MOVE_ROBBER", value={"coordinate":coord},
+                                 label="Moved robber"), board)[0]
+        self.assertEqual(label([0, -2, 2]), "Move robber to 8 wood · row 1, tile 1")
+        self.assertEqual(label([1, -2, 1]), "Move robber to 8 wood · row 1, tile 2")
+        self.assertEqual(label([-1, 2, -1]), "Move robber to 8 wood · row 2, tile 1")
+
     def test_complete_game_scores_both_seats_and_skips_forced_actions(self):
         for seat in (0, 1):
             s = self.session(seed=17, human_seat=seat)
