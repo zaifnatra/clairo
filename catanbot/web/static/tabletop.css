@@ -48,7 +48,8 @@
 .training .coach-choice b { font-weight: 500; }
 .training .coach-choice small { font-size: 10px; color: #7b8478; }
 .training .coach-rank { background: none; border-radius: 0; font-weight: 400; font-size: 12px; }
-.training .coach-footnote { font-size: 9px; color: #93978b; }
+.training .coach-footnote { font-size: 9px; color: #747a70; line-height: 1.6; }
+.training .coach-footnote a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 .training .coach-fact, .training .coach-journal details { background: #eceee4; border-radius: 3px; }
 .training .coach-journal summary { font-weight: 500; }
 .training .players-section { background: #e7e8df; }

@@ -18,7 +18,7 @@ WORKDIR /app
 COPY catanbot ./catanbot
 COPY weights ./weights
 COPY tests ./tests
-COPY LICENSE README.md ./
+COPY LICENSE README.md CREDITS.md ./
 RUN python -m unittest discover -s tests -v
 USER app
 EXPOSE 10000
