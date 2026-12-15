@@ -9,8 +9,8 @@
 <meta property="og:type" content="website">
 <title>Clairo</title>
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/static/style.css?v=trainer3">
-<link rel="stylesheet" href="/static/tabletop.css?v=1">
+<link rel="stylesheet" href="/static/style.css?v=trainer4">
+<link rel="stylesheet" href="/static/tabletop.css?v=2">
 </head>
 <body>
 <svg class="defs" aria-hidden="true">
@@ -257,9 +257,9 @@
   <aside class="sidebar">
     <section class="sidebar-section prompt-strip" id="promptPanel"></section>
     <section class="sidebar-section coach-section hidden" id="coachPanel" aria-label="Catan coach">
-      <div class="coach-tabs" role="tablist" aria-label="Coaching views">
-        <button id="coachHintTab" role="tab" aria-selected="true">Coach</button>
-        <button id="coachReviewTab" role="tab" aria-selected="false">Decisions <span id="reviewCount">0</span></button>
+      <div class="coach-tabs">
+        <span class="coach-title">Coach</span>
+        <button id="coachReviewTab" type="button" aria-haspopup="dialog" aria-controls="reviewPane">Decisions <span id="reviewCount">0</span></button>
       </div>
       <div id="coachContent" aria-live="polite"></div>
       <p class="coach-footnote">Model preferences, not win odds.</p>
@@ -274,6 +274,16 @@
     </section>
   </aside>
 </div>
+
+<dialog id="reviewPane" class="review-pane" aria-labelledby="reviewTitle" aria-describedby="reviewHelp">
+  <header class="review-header">
+    <div><h2 id="reviewTitle">Decisions</h2><p id="reviewSummary"></p></div>
+    <div class="review-actions"><button id="reviewDownload" type="button">Download</button><button id="reviewClose" type="button" autofocus>Close</button></div>
+  </header>
+  <p id="reviewHelp">Expand a move to compare it with Clairo.</p>
+  <div id="reviewList" class="review-list"></div>
+  <footer class="review-footer">Model preferences, not accuracy scores. Forced moves are omitted.</footer>
+</dialog>
 
 <!-- Modals (all IDs preserved for full API & test compatibility) -->
 <div class="modal auth-modal" id="authModal">
@@ -359,6 +369,6 @@
   </div>
 </div>
 
-<script src="/static/app.js?v=trainer3"></script>
+<script src="/static/app.js?v=trainer4"></script>
 </body>
 </html>

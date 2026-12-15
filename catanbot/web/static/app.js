@@ -60,7 +60,6 @@
     coach: null,
     coachLoading: false,
     coachError: "",
-    coachTab: "hint",
     coachHighlight: null,
     stateless: false,
     startupError: "",
@@ -422,7 +421,6 @@
       const snap = await api("/api/new", payload);
       state.pendingMatch = null;
       state.winnerId = null;
-      state.coachTab = "hint";
       state.mode = null;
       state.discardNeed = -1;
       state.discardSelected = {};
@@ -1139,36 +1137,67 @@
     }
   }
 
+  function reviewMoveLabel(move) {
+    if (move.type === "MOVE_ROBBER" && state.board) {
+      const tile = state.board.tiles.find(t => coordKey(t.tile.coord) === coordKey(move.value.coordinate));
+      if (tile) {
+        const rows = [...new Set(state.board.tiles.map(t => t.center.y))].sort((a, b) => a - b);
+        const across = state.board.tiles.filter(t => t.center.y === tile.center.y).sort((a, b) => a.center.x - b.center.x);
+        return `Robber to ${tile.tile.number || "desert"} ${tile.tile.resource || ""} · row ${rows.indexOf(tile.center.y) + 1}, tile ${across.indexOf(tile) + 1}`;
+      }
+    }
+    return move.label.replace("Placed settlement at intersection ", "Settlement at ")
+      .replace("Built settlement at intersection ", "Settlement at ")
+      .replace("Placed road ", "Road ").replace("Built road ", "Road ")
+      .replace("Moved robber to ", "Robber to ").replace("Move robber to ", "Robber to ")
+      .replace("Ended turn", "End turn");
+  }
+
+  function reviewFact(move) {
+    return (move.fact || "").split(". ")[0].replace(/\.$/, "") + ".";
+  }
+
+  function openDecisionReview() {
+    const reviews = state.snap?.coachReviews || [];
+    const matched = reviews.filter(r => r.matched).length;
+    $("#reviewSummary").textContent = `${reviews.length} decisions · ${matched} matched Clairo`;
+    $("#reviewDownload").disabled = !reviews.length;
+    $("#reviewList").innerHTML = reviews.length ? [...reviews].reverse().map(r => `
+      <details class="decision-row">
+        <summary>
+          <span class="decision-turn">Turn ${r.turn}</span>
+          <span class="decision-move">${escapeHtml(reviewMoveLabel(r.chosen))}</span>
+          <span class="decision-result ${r.matched ? "matched" : "alternative"}">${r.matched ? "Matched" : "Different"}</span>
+        </summary>
+        <div class="decision-comparison">
+          <section><h3>Your move</h3><p class="decision-action">${escapeHtml(reviewMoveLabel(r.chosen))}</p>
+            <p class="decision-preference">Clairo's rank: ${r.chosen.rank} · Preference: ${(r.chosen.preference * 100).toFixed(1)}%</p>
+            <p>${escapeHtml(reviewFact(r.chosen))}</p></section>
+          <section><h3>Clairo's suggestion</h3><p class="decision-action">${escapeHtml(reviewMoveLabel(r.recommended))}</p>
+            <p class="decision-preference">Preference: ${(r.recommended.preference * 100).toFixed(1)}%</p>
+            <p>${r.matched ? "You chose the model's top suggestion." : escapeHtml(reviewFact(r.recommended))}</p></section>
+        </div>
+      </details>`).join("") : '<p class="review-empty">No decisions yet. Play a move to start your review.</p>';
+    $("#reviewPane").showModal();
+  }
+
+  function downloadDecisionReview() {
+    const snap = state.snap;
+    if (!snap) return;
+    const blob = new Blob([JSON.stringify({ seed: snap.config.seed, rules: "Clairo 1v1, 15 VP",
+      note: "Policy preferences, not move-value grades", reviews: snap.coachReviews || [] }, null, 2)], {type: "application/json"});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a"); a.href = url;
+    a.download = `clairo-practice-${snap.config.seed}.json`; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
   function renderCoach() {
     if (!TRAINING) return;
     const snap = state.snap;
     const reviews = snap?.coachReviews || [];
     $("#reviewCount").textContent = reviews.length;
-    $("#coachHintTab").setAttribute("aria-selected", String(state.coachTab === "hint"));
-    $("#coachReviewTab").setAttribute("aria-selected", String(state.coachTab === "review"));
     const content = $("#coachContent");
-    if (state.coachTab === "review") {
-      const matched = reviews.filter(r => r.matched).length;
-      content.innerHTML = reviews.length ? `
-        <div class="coach-summary"><b>${matched} / ${reviews.length}</b><span>decisions matched Clairo's top choice<br>Agreement is not an accuracy score.</span></div>
-        <button class="coach-secondary" id="exportReview">Download decision journal</button>
-        <div class="coach-journal">${[...reviews].reverse().map((r, i) => `
-          <details ${i === 0 ? "open" : ""}>
-            <summary><span class="coach-badge ${r.matched ? "match" : "explore"}">${r.matched ? "✓" : ""}</span>
-              <span>Turn ${r.turn} · ${r.matched ? "Matched Clairo" : "Compare alternatives"}<small>${escapeHtml(r.chosen.label)}</small></span></summary>
-            <p>Your choice was #${r.chosen.rank} in Clairo's preferences.</p>
-            ${!r.matched ? `<p><strong>Clairo preferred:</strong> ${escapeHtml(r.recommended.label)}</p>` : ""}
-            <p>${escapeHtml(r.chosen.fact)}</p>
-            ${!r.matched ? `<p class="coach-comparison">Alternative: ${escapeHtml(r.recommended.fact)}</p>` : ""}
-          </details>`).join("")}</div>` : `<div class="coach-empty"><p>No decisions yet.</p></div>`;
-      if ($("#exportReview")) $("#exportReview").onclick = () => {
-        const blob = new Blob([JSON.stringify({ seed: snap.config.seed, rules: "Clairo 1v1, 15 VP", note: "Policy preferences, not move-value grades", reviews }, null, 2)], { type: "application/json" });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a"); a.href = url; a.download = `clairo-practice-${snap.config.seed}.json`; a.click();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-      };
-      return;
-    }
     if (!snap) {
       content.innerHTML = state.startupError
         ? `<p role="alert">${escapeHtml(state.startupError)}</p><button id="retryStart" class="coach-primary">Try again</button>`
@@ -1194,7 +1223,7 @@
     }
     content.innerHTML = html;
     if ($("#hintBtn")) $("#hintBtn").onclick = requestHint;
-    for (const id of ["seeDecision", "finishReview"]) if ($("#" + id)) $("#" + id).onclick = () => { state.coachTab = "review"; renderCoach(); };
+    for (const id of ["seeDecision", "finishReview"]) if ($("#" + id)) $("#" + id).onclick = openDecisionReview;
     for (const button of $$("[data-coach-choice]")) button.onclick = () => {
       state.coachHighlight = state.coach.choices[Number(button.dataset.coachChoice)];
       const modes = { BUILD_SETTLEMENT: "settlement", BUILD_CITY: "city", BUILD_ROAD: "road" };
@@ -2239,6 +2268,7 @@
   // ---------------------------------------------------------------- modal helpers
 
   function closeAllModals() {
+    if ($("#reviewPane").open) $("#reviewPane").close();
     for (const modal of $$(".modal")) modal.classList.remove("open");
   }
 
@@ -2251,9 +2281,10 @@
   // ---------------------------------------------------------------- boot
 
   function bind() {
-    $("#coachHintTab").onclick = () => { state.coachTab = "hint"; renderCoach(); };
-    $("#coachReviewTab").onclick = () => { state.coachTab = "review"; renderCoach(); };
-    $("#practiceReviewBtn").onclick = () => { closeAllModals(); state.coachTab = "review"; renderCoach(); };
+    $("#coachReviewTab").onclick = openDecisionReview;
+    $("#practiceReviewBtn").onclick = () => { closeAllModals(); openDecisionReview(); };
+    $("#reviewClose").onclick = () => $("#reviewPane").close();
+    $("#reviewDownload").onclick = downloadDecisionReview;
     $("#authForm").addEventListener("submit", submitAuth);
     for (const tab of $$("[data-auth-tab]")) {
       tab.onclick = () => setAuthMode(tab.dataset.authTab);
@@ -2312,6 +2343,7 @@
 
     // Colonist-style keyboard shortcuts (Space Roll/End, R/S/C Build, T Trade, D Dev, K Knight, Esc Cancel)
     document.addEventListener("keydown", (event) => {
+      if ($("#reviewPane").open) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       const tag = (event.target && event.target.tagName) || "";
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
