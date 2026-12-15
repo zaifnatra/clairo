@@ -426,8 +426,10 @@ std::vector<Action> Game::generate_playable_actions() const {
                 continue;
             }
             MaritimeTrade trade;
-            for (int i = 0; i < rates[offered]; ++i) {
-                trade.cards[static_cast<std::size_t>(i)] = kResources[offered];
+            for (std::size_t i = 0; i < 4; ++i) {
+                if (i < static_cast<std::size_t>(rates[offered])) {
+                    trade.cards[i] = kResources[offered];
+                }
             }
             trade.cards[4] = kResources[received];
             result.push_back({color, ActionType::maritime_trade, trade});
