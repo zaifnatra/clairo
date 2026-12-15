@@ -233,3 +233,21 @@
 @media (prefers-reduced-motion: reduce) {
   .training .turn-banner.human, .training .turn-banner.human .dot { animation: none; }
 }
+
+/* Legal placement targets share the gold action cue. */
+.placement-ring { fill: none; stroke: none; pointer-events: none; }
+.training .legal-node .halo-outer { fill: #f7da7b; stroke: #fff9df; stroke-width: .025; }
+.training .legal-node .halo-core { fill: #365846; opacity: 1; }
+.training .legal-node .placement-ring { stroke: #ffe7a0; stroke-width: .025; opacity: .35; }
+.training.your-turn .legal-node .placement-ring { animation: placement-beacon 1.8s ease-in-out infinite; }
+.training .legal-edge .edge-glow { stroke: #ffe7a0; stroke-width: .16; opacity: .65; }
+.training .legal-edge .edge-inner { stroke: #f7da7b; stroke-width: .075; stroke-dasharray: none; }
+.training.your-turn .legal-edge .edge-glow { animation: placement-beacon 1.8s ease-in-out infinite; }
+@keyframes placement-beacon {
+  0%, 100% { opacity: .25; }
+  50% { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .training.your-turn .legal-node .placement-ring,
+  .training.your-turn .legal-edge .edge-glow { animation: none; opacity: .75; }
+}

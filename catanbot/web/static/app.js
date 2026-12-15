@@ -1033,6 +1033,7 @@
       if (!point) continue;
       const group = svgElement("g", { class: "legal-node" });
       const r = showCities ? .19 : .145;
+      group.append(svgElement("circle", { class: "placement-ring", cx: round(point.x), cy: round(point.y), r: r + .07 }));
       group.append(svgElement("circle", { class: "halo-outer", cx: round(point.x), cy: round(point.y), r }));
       group.append(svgElement("circle", { class: "halo-core", cx: round(point.x), cy: round(point.y), r: round(r * .56) }));
       group.append(svgElement("circle", {
@@ -1506,6 +1507,7 @@
     const snap = state.snap;
     if (!snap) return;
     syncSidebarResign();
+    renderTurnPill();
     const turn = snap.turn;
     const panel = $("#controlsPanel");
     if (turn.over) {
@@ -1559,8 +1561,8 @@
     if (turn.initial) {
       const step = turn.phase === "BUILD_INITIAL_SETTLEMENT" ? "settlement" : "road";
       panel.innerHTML = `<div class="dock-note">${step === "settlement"
-        ? "Place settlement · choose a corner"
-        : "Place road · choose an edge"}</div>`;
+        ? "Click a glowing dot to place your settlement"
+        : "Click a glowing edge to place your road"}</div>`;
       return;
     }
 
@@ -1616,6 +1618,18 @@
     if ($("#endTurn")) $("#endTurn").onclick = () => { if (end) sendAction(end.index); };
   }
 
+  function humanTurnInstruction() {
+    const turn = state.snap.turn;
+    if (turn.discarding) return "Choose cards to discard";
+    if (turn.movingRobber) return "Move the robber";
+    if (turn.phase === "BUILD_INITIAL_SETTLEMENT" || state.mode === "settlement") return "Place your settlement";
+    if (turn.phase === "BUILD_INITIAL_ROAD" || turn.roadBuilding || state.mode === "road") return "Place your road";
+    if (state.mode === "city") return "Choose a settlement to upgrade";
+    if (turn.phase === "DECIDE_TRADE") return "Respond to the trade";
+    if (hasAction("ROLL")) return "Roll the dice";
+    return "Your turn";
+  }
+
   function renderTurnPill() {
     const snap = state.snap;
     if (!snap) return;
@@ -1631,7 +1645,7 @@
     text.textContent = snap.turn.over
       ? (snap.turn.humanWon ? "You win" : "Clairo wins")
       : state.busy ? "Updating move…"
-      : snap.turn.humanTurn ? "Your turn" : snap.bot.thinking ? `Clairo is thinking${pct}` : "Clairo's turn";
+      : snap.turn.humanTurn ? humanTurnInstruction() : snap.bot.thinking ? `Clairo is thinking${pct}` : "Clairo's turn";
   }
 
   function renderMatchPill() {
