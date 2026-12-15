@@ -103,6 +103,7 @@
     const matched = (state.snap.actions || []).find((a) => a.index === index);
     const expType = expectedType || (matched ? matched.type : null);
     state.busy = true;
+    renderTurnPill();
     renderControls();
     renderDice();
     try {
@@ -115,6 +116,7 @@
       toast(error.message, true);
     } finally {
       state.busy = false;
+      renderTurnPill();
       renderControls();
       renderDice();
     }
@@ -129,6 +131,7 @@
       : "Resign this game? This counts as a loss.";
     if (!window.confirm(msg)) return;
     state.busy = true;
+    renderTurnPill();
     try {
       const snap = await api("/api/resign", { game: gameId() });
       applySnapshot(snap);
@@ -136,6 +139,7 @@
       toast(error.message, true);
     } finally {
       state.busy = false;
+      renderTurnPill();
       renderControls();
     }
   }
@@ -357,6 +361,8 @@
   // ---------------------------------------------------------------- match lifecycle
 
   function showLoadingBoard(message = "Setting up match…") {
+    $("#turnPill").classList.remove("human", "bot", "over");
+    document.body.classList.remove("your-turn");
     $("#turnPillText").textContent = message;
     $("#promptPanel").innerHTML = `
       <div class="prompt-top">
@@ -457,6 +463,7 @@
   async function playNextLeg({ game = null, matchId = null } = {}) {
     if (state.busy || state.starting) return;
     state.busy = true;
+    renderTurnPill();
     const btn = $("#nextLegBtn");
     const prevText = btn ? btn.textContent : "";
     if (btn) {
@@ -481,6 +488,7 @@
       toast(error.message, true);
     } finally {
       state.busy = false;
+      renderTurnPill();
       if (btn) {
         btn.disabled = false;
         btn.textContent = prevText || "Play Game 2 (Flipped)";
@@ -1432,7 +1440,7 @@
     }
 
     const pillText = $("#turnPillText");
-    if (pillText) {
+    if (pillText && !state.busy) {
       const modeLabel = state.mode === "road" ? "Place road (Esc)"
         : state.mode === "settlement" ? "Place settlement (Esc)"
         : state.mode === "city" ? "Upgrade to city (Esc)" : null;
@@ -1613,12 +1621,16 @@
     if (!snap) return;
     const pill = $("#turnPill");
     const text = $("#turnPillText");
-    pill.classList.toggle("bot", !snap.turn.humanTurn && !snap.turn.over);
+    const ready = snap.turn.humanTurn && !snap.turn.over && !state.busy;
+    pill.classList.toggle("human", ready);
+    document.body.classList.toggle("your-turn", ready);
+    pill.classList.toggle("bot", !snap.turn.over && (state.busy || !snap.turn.humanTurn));
     pill.classList.toggle("over", snap.turn.over);
     const pct = !snap.turn.humanTurn && !snap.turn.over && snap.bot.thinking && snap.bot.progress != null
       ? ` · ${Math.round(snap.bot.progress * 100)}%` : "";
     text.textContent = snap.turn.over
       ? (snap.turn.humanWon ? "You win" : "Clairo wins")
+      : state.busy ? "Updating move…"
       : snap.turn.humanTurn ? "Your turn" : snap.bot.thinking ? `Clairo is thinking${pct}` : "Clairo's turn";
   }
 
@@ -1743,6 +1755,7 @@
         for (let i = 0; i < (state.discardSelected[resource] || 0); i += 1) resources.push(resource);
       }
       state.busy = true;
+      renderTurnPill();
       try {
         const snap = await api("/api/discard", { game: gameId(), resources, revision: state.snap.revision });
         state.discardNeed = -1;
@@ -1753,6 +1766,7 @@
         toast(error.message, true);
       } finally {
         state.busy = false;
+        renderTurnPill();
         renderControls();
       }
     };
@@ -2144,6 +2158,7 @@
       btn.disabled = true;
       btn.textContent = "Trading…";
       state.busy = true;
+      renderTurnPill();
       try {
         for (const [giveRes, getRes] of pairs) {
           const freshRows = (state.snap && state.snap.trades) || [];
@@ -2164,6 +2179,7 @@
         toast(error.message, true);
       } finally {
         state.busy = false;
+        renderTurnPill();
         renderControls();
       }
     };

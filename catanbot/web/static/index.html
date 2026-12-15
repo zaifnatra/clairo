@@ -10,7 +10,7 @@
 <title>Clairo</title>
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/style.css?v=trainer4">
-<link rel="stylesheet" href="/static/tabletop.css?v=3">
+<link rel="stylesheet" href="/static/tabletop.css?v=4">
 </head>
 <body>
 <svg class="defs" aria-hidden="true">
@@ -204,7 +204,7 @@
       <div class="turn-banner" id="turnPill">
         <div class="turn-banner-row">
           <span class="dot"></span>
-          <span id="turnPillText">Loading…</span>
+          <span id="turnPillText" role="status" aria-live="polite" aria-atomic="true">Loading…</span>
         </div>
         <div class="banner-clock hidden" id="clockBar">
           <span class="clock-label" id="clockLabel">Time</span>
@@ -369,6 +369,6 @@
   </div>
 </div>
 
-<script src="/static/app.js?v=trainer4"></script>
+<script src="/static/app.js?v=trainer5"></script>
 </body>
 </html>
