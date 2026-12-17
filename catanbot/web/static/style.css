@@ -721,6 +721,7 @@ svg { display: block; }
   transform: translateY(-6px);
   z-index: 2;
 }
+button.resource-card { padding: 0 0 13px; }
 .resource-card.tradable {
   cursor: pointer;
 }

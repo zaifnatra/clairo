@@ -8,7 +8,7 @@ const app = fs.readFileSync(path.join(__dirname, '../catanbot/web/static/app.js'
 // Isolate request/state behavior without a browser or production test hooks.
 const hooks = `
   renderAll = renderTurnPill = renderControls = renderDice = renderHand = renderCoach = renderEvaluation = () => {};
-  globalThis.trainer = { state, api, sendAction, startMatch, renderDiscard, renderTrade, poll, applySnapshot, savedReviews, savedEvents, onBoardKeydown, syncBoardTargetFocus, bind, reviewMoveLabel, reviewFact, openLegacyModal, closeLegacyModal, handleModalKeyboard, capturePickerFocus, restorePickerFocus, canDiscardCard, openDiscard, resumeOrStartMatch, playNextLeg, resignGame, refreshInteractivePanels, validPracticeReplay, initializePracticeGame, restorePracticeGame, openDecisionReview, downloadDecisionReview, renderLog, onBoardClick, nearbyPlacementTarget };
+  globalThis.trainer = { state, requestHint, api, sendAction, startMatch, renderDiscard, renderTrade, poll, applySnapshot, savedReviews, savedEvents, onBoardKeydown, syncBoardTargetFocus, bind, reviewMoveLabel, reviewFact, openLegacyModal, closeLegacyModal, handleModalKeyboard, capturePickerFocus, restorePickerFocus, canDiscardCard, openDiscard, resumeOrStartMatch, playNextLeg, resignGame, refreshInteractivePanels, validPracticeReplay, initializePracticeGame, restorePracticeGame, openDecisionReview, downloadDecisionReview, renderLog, onBoardClick, nearbyPlacementTarget };
 `;
 assert.ok(app.includes('  boot();'), 'the app bootstrap must remain discoverable');
 
@@ -33,7 +33,7 @@ function response(value, status = 200) {
   return { ok: status < 400, status, statusText: 'Error', json: async () => value };
 }
 
-function fixture(transport, { realHand = false, realControls = false, realCoach = false, legacy = false, storageWritesFail = false, storageReadsFail = false, coarsePointer = false } = {}) {
+function fixture(transport, { realHand = false, realControls = false, realCoach = false, realHint = false, legacy = false, storageWritesFail = false, storageReadsFail = false, coarsePointer = false } = {}) {
   const nodes = new Map(), timers = new Map(), calls = [], listeners = new Map(), blobs = [];
   let timerId = 0;
   const document = { activeElement: null };
@@ -79,11 +79,13 @@ function fixture(transport, { realHand = false, realControls = false, realCoach 
     'renderTurnPill = renderControls = renderDice = renderCoach = renderEvaluation = showLoadingBoard = () => {}; renderAll = () => renderHand();'
   ) : hooks;
   if (realCoach) selectedHooks = 'const savedRenderCoach = renderCoach;\n' + selectedHooks + '\nrenderCoach = savedRenderCoach;';
+  if (realHint) selectedHooks += '\nrenderBoard = () => { globalThis.boardRenderCount = (globalThis.boardRenderCount || 0) + 1; };';
   if (realControls) selectedHooks = 'const savedRenderControls = renderControls;\n' + selectedHooks + '\nrenderControls = savedRenderControls;';
   vm.runInContext(app.replace('  boot();', selectedHooks), context);
   context.trainer.state.snap = snapshot();
   if (realCoach) context.document.body = node('#body');
   return { ...context.trainer, node, calls, storage, listeners, document, blobs,
+    boardRenders: () => context.boardRenderCount || 0,
     timeout() { for (const timer of timers.values()) if (timer.ms === 45000) timer.callback(); } };
 }
 
@@ -433,6 +435,44 @@ test('opening Record from a winner replaces the older overlay', () => {
   assert.equal(f.node('#statsModal').classList.contains('open'), true);
 });
 
+
+test('tradable hand cards expose native keyboard controls and preserve resource preselection', () => {
+  const f = fixture(() => { throw new Error('Unexpected request'); }, { realHand: true });
+  f.state.snap.trades = [{ give: 'wood', count: 4, get: [{ resource: 'sheep', index: 4 }] }];
+  const card = f.node('#woodHandCard');
+  card.dataset = { handTrade: 'wood' };
+  card.tagName = 'BUTTON';
+  card.closest = () => card;
+  const selectAll = f.document.querySelectorAll;
+  f.document.querySelectorAll = selector => selector === '[data-hand-trade]' ? [card] : selectAll(selector);
+  f.bind();
+  f.refreshInteractivePanels();
+  const hand = f.node('#handPanel').innerHTML;
+  assert.match(hand, /<button class="resource-card[^>]*type="button" data-hand-trade="wood" aria-label="Trade Wood, 4 available" aria-haspopup="dialog" aria-controls="tradeModal"/);
+  assert.match(hand, /<div class="resource-card[^>]*title="Brick: 4"/);
+  const space = boardEvent(card, ' ', { code: 'Space' });
+  f.listeners.get('keydown')(space);
+  assert.equal(space.prevented, undefined);
+  assert.equal(f.calls.length, 0); // The browser's native click handles Space, not End Turn.
+  card.focus();
+  card.onclick();
+  assert.equal(f.node('#tradeModal').classList.contains('open'), true);
+  assert.deepEqual(Array.from(f.state.trade.gives), ['wood']);
+});
+
+test('unavailable hand cards stay inert while loading or after the game ends', () => {
+  const f = fixture(() => { throw new Error('Unexpected request'); }, { realHand: true });
+  f.state.snap.trades = [{ give: 'wood' }];
+  for (const status of ['busy', 'starting', 'over']) {
+    f.state.busy = status === 'busy';
+    f.state.starting = status === 'starting';
+    f.state.snap.turn.over = status === 'over';
+    f.refreshInteractivePanels();
+    const hand = f.node('#handPanel').innerHTML;
+    assert.doesNotMatch(hand, /data-hand-trade/);
+    assert.doesNotMatch(hand, /<button class="resource-card/);
+  }
+});
 
 test('reset failure and successful midgame start restore real hand interactions', async () => {
   const playableGame = () => snapshot({
@@ -1280,4 +1320,83 @@ test('same-board Reset rejects malformed pending records and prefers the visible
   f.node('#newGameBtn').onclick();
   assert.equal(await f.node('#restartBoardBtn').onclick(), true);
   assert.equal(f.calls[0].body.seed, 321);
+});
+
+
+function hint(revision) {
+  return { revision, choices: [{ index: 3, label: 'End turn', fact: 'Consider your next build.', preference: 1 }], forced: false };
+}
+
+test('successful Reset releases Hint and stale old results/errors cannot clear a newer request', async () => {
+  for (const oldFails of [false, true]) {
+    const oldHint = deferred(), newHint = deferred();
+    let hintCalls = 0;
+    const f = fixture(url => url === '/api/coach' ? (++hintCalls === 1 ? oldHint.promise : newHint.promise)
+      : response(url === '/api/new' ? snapshot({ id: 'new-game', revision: 0 }) : {}), { realHand: true, realCoach: true, realHint: true });
+    const oldRequest = f.requestHint();
+    assert.equal(f.state.coachLoading, true);
+    assert.equal(await f.startMatch({ fromReset: true }), true);
+    assert.equal(f.state.coachLoading, false);
+    assert.doesNotMatch(f.node('#coachContent').innerHTML, /disabled>Thinking/);
+    const newRequest = f.requestHint();
+    const owner = f.state.coachRequestToken;
+    assert.equal(hintCalls, 2);
+    if (oldFails) oldHint.reject(new Error('Old game failed'));
+    else oldHint.resolve(response(hint(1)));
+    await oldRequest;
+    assert.equal(f.state.coachRequestToken, owner);
+    assert.equal(f.state.coachLoading, true);
+    assert.equal(f.state.coachError, '');
+    assert.equal(f.state.coach, null);
+    assert.equal(f.boardRenders(), 0);
+    newHint.resolve(response(hint(0)));
+    await newRequest;
+    assert.equal(f.state.coachLoading, false);
+    assert.equal(f.state.coachRequestToken, null);
+    assert.equal(f.state.coach.revision, 0);
+    assert.equal(f.boardRenders(), 1);
+  }
+});
+
+test('failed Reset retains the current game’s pending Hint', async () => {
+  const oldHint = deferred();
+  const f = fixture(url => url === '/api/coach' ? oldHint.promise : Promise.reject(new Error('Reset unavailable')),
+    { realHand: true, realCoach: true, realHint: true });
+  const original = f.state.snap;
+  const pending = f.requestHint(), owner = f.state.coachRequestToken;
+  assert.equal(await f.startMatch({ fromReset: true }), false);
+  assert.equal(f.state.snap, original);
+  assert.equal(f.state.coachRequestToken, owner);
+  assert.equal(f.state.coachLoading, true);
+  oldHint.resolve(response(hint(1)));
+  await pending;
+  assert.equal(f.state.coach.revision, 1);
+  assert.equal(f.state.coachLoading, false);
+  assert.equal(f.boardRenders(), 1);
+});
+
+test('same-game same-revision snapshots preserve pending Hint ownership', async () => {
+  const reply = deferred();
+  const f = fixture(() => reply.promise, { realHand: true, realCoach: true, realHint: true });
+  const pending = f.requestHint(), owner = f.state.coachRequestToken;
+  f.applySnapshot(snapshot());
+  assert.equal(f.state.coachRequestToken, owner);
+  assert.equal(f.state.coachLoading, true);
+  reply.resolve(response(hint(1)));
+  await pending;
+  assert.equal(f.state.coach.revision, 1);
+  assert.equal(f.state.coachLoading, false);
+});
+
+test('initializer treats exactly empty browser-save slots as absent', async () => {
+  const id = 'a'.repeat(32), resume = { version: 1, id, seed: 123, actions: [] };
+  const f = fixture(() => response(snapshot({ id, revision: 0, training: true, resume })), { realHand: true, realCoach: true });
+  f.state.snap = null;
+  f.state.stateless = true;
+  f.state.configLoaded = true;
+  f.storage.set('clairoPracticeSave', '');
+  await f.initializePracticeGame();
+  assert.equal(f.state.snap.id, id);
+  assert.equal(f.state.pendingPracticeSave, null);
+  assert.deepEqual(f.calls.map(call => call.url), ['/api/new']);
 });

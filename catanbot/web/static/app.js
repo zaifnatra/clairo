@@ -60,6 +60,7 @@
     selectedPreset: 0,
     coach: null,
     coachLoading: false,
+    coachRequestToken: null,
     coachError: "",
     coachHighlight: null,
     stateless: false,
@@ -739,6 +740,8 @@
     }
     const changed = !state.snap || state.snap.id !== snap.id || state.snap.revision !== snap.revision;
     if (changed) {
+      state.coachRequestToken = null;
+      state.coachLoading = false;
       state.coach = null;
       state.coachHighlight = null;
       state.coachError = "";
@@ -1355,21 +1358,26 @@
   async function requestHint() {
     if (state.coachLoading || state.busy || state.starting || !state.snap || !state.snap.turn.humanTurn || state.snap.turn.over) return;
     const id = gameId(), revision = state.snap.revision;
+    const requestToken = {};
+    state.coachRequestToken = requestToken;
     state.coachLoading = true;
     state.coachError = "";
     renderCoach();
     try {
       const result = await api("/api/coach", { game: id, revision });
-      if (gameId() === id && state.snap.revision === revision) {
+      if (state.coachRequestToken === requestToken && gameId() === id && state.snap.revision === revision) {
         state.coach = result;
         state.coachHighlight = result.choices[0];
         renderBoard();
       }
     } catch (error) {
-      if (gameId() === id && state.snap.revision === revision) state.coachError = error.message;
+      if (state.coachRequestToken === requestToken && gameId() === id && state.snap.revision === revision) state.coachError = error.message;
     } finally {
-      state.coachLoading = false;
-      renderCoach();
+      if (state.coachRequestToken === requestToken) {
+        state.coachRequestToken = null;
+        state.coachLoading = false;
+        renderCoach();
+      }
     }
   }
 
@@ -1555,14 +1563,15 @@
       const palette = RES[resource];
       const count = resources[index] || 0;
       const tradable = tradableSet.has(resource);
-      return `<div class="resource-card ${count ? "" : "empty"}${tradable ? " tradable" : ""}"
-        ${tradable ? `data-hand-trade="${resource}"` : ""}
+      const tag = tradable ? "button" : "div";
+      return `<${tag} class="resource-card ${count ? "" : "empty"}${tradable ? " tradable" : ""}"
+        ${tradable ? `type="button" data-hand-trade="${resource}" aria-label="Trade ${palette.name}, ${count} available" aria-haspopup="dialog" aria-controls="tradeModal"` : ""}
         style="--card-hi:${palette.hi};--card-lo:${palette.lo}"
         title="${palette.name}: ${count}${tradable ? " — click to bank trade" : ""}">
         <span class="rc-count">${count}</span>
         <svg class="rc-icon"><use href="#${palette.icon}"/></svg>
         <span class="rc-name">${palette.name}</span>
-      </div>`;
+      </${tag}>`;
     }).join("");
     const devs = [];
     (human.devCards || []).forEach((count, index) => {
@@ -3030,7 +3039,7 @@
         if (publicSave != null) { saved = publicSave; state.stateless = true; }
       }
     } catch (_) {}
-    if (saved != null) await restorePracticeGame(saved, state.stateless);
+    if (saved != null && saved !== "") await restorePracticeGame(saved, state.stateless);
     else await startMatch();
   }
 
