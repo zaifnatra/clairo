@@ -13,6 +13,7 @@ training interface, hints, decision review, and hosted demo.
 1. Play a move, or click **Hint** for a suggestion.
 2. Clairo's pretrained model ranks the legal moves and plays the opponent.
 3. Open **Decisions** and expand a move to compare your choice with Clairo's.
+4. Use **Reset** to restart the same map or deal a new board.
 
 ```mermaid
 flowchart TD
@@ -27,7 +28,8 @@ flowchart TD
 The model runs on CPU in a Python/C++ server on Vercel Hobby. No paid AI API or
 new model training. Your game and reviews are saved in your browser.
 
-Percentages show **model preference**, not win probability or move accuracy.
+The bar on the left shows Clairo's **estimated chance of winning** from your view.
+Dice and hidden cards can change it. Hint percentages show **move preference**.
 The short tips come from game facts and predefined prompts.
 
 ## Run it yourself

@@ -62,6 +62,7 @@
     coachError: "",
     coachHighlight: null,
     stateless: false,
+    configLoaded: false,
     startupError: "",
   };
 
@@ -77,11 +78,24 @@
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     };
-    const response = await fetch(path, init);
-    let data = null;
-    try { data = await response.json(); } catch (_) {}
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 45000);
+    let response, data = null;
+    try {
+      response = await fetch(path, { ...init, signal: controller.signal });
+      try { data = await response.json(); }
+      catch (error) { if (error.name === "AbortError") throw error; }
+    } catch (error) {
+      if (error.name === "AbortError") throw new Error("The game server took too long. Please try again.");
+      throw error;
+    } finally {
+      clearTimeout(timeout);
+    }
     if (!response.ok || (data && data.error && response.status >= 400)) {
       throw new Error((data && data.error) || `${response.status} ${response.statusText}`);
+    }
+    if (!data || typeof data !== "object" || Array.isArray(data)) {
+      throw new Error("The game server returned an invalid response. Please try again.");
     }
     return data;
   }
@@ -98,14 +112,17 @@
   function gameId() { return state.snap && state.snap.id; }
 
   async function sendAction(index, clearMode = true, expectedType = null) {
-    if (state.busy || !state.snap) return;
+    if (state.busy || state.starting || !state.snap || !state.snap.turn.humanTurn || state.snap.turn.over) return;
     const rev = state.snap.revision;
     const matched = (state.snap.actions || []).find((a) => a.index === index);
-    const expType = expectedType || (matched ? matched.type : null);
+    if (!matched) return;
+    const expType = expectedType || matched.type;
     state.busy = true;
     renderTurnPill();
     renderControls();
     renderDice();
+    renderHand();
+    renderCoach();
     try {
       const payload = { game: gameId(), index, revision: rev };
       if (expType) payload.expectedType = expType;
@@ -119,11 +136,13 @@
       renderTurnPill();
       renderControls();
       renderDice();
+      renderHand();
+      renderCoach();
     }
   }
 
   async function resignGame() {
-    if (state.busy || !state.snap || state.snap.turn.over) return;
+    if (state.busy || state.starting || !state.snap || state.snap.turn.over) return;
     const match = state.snap.match || {};
     const msg = TRAINING ? "Finish this practice game? You can still review and download your decisions."
       : match.paired && match.leg === 1
@@ -329,6 +348,7 @@
   async function loadConfig() {
     try {
       const cfg = await api("/api/config");
+      state.configLoaded = true;
       state.stateless = Boolean(cfg.stateless);
       state.presets = Array.isArray(cfg.presets) ? cfg.presets : [];
       renderPresetSelect();
@@ -408,16 +428,22 @@
     await startMatch();
   }
 
-  async function startMatch() {
-    if (state.starting) return;
+  async function startMatch(options = {}) {
+    if (state.starting || state.busy) return false;
     if (!state.user && !TRAINING) return openAuthModal("login");
     state.starting = true;
     const oldId = gameId();
+    const previous = state.snap;
+    const fromReset = options.fromReset === true;
     state.startupError = "";
-    closeAllModals();
-    showLoadingBoard("Dealing board…");
+    syncResetControls();
+    if (!fromReset) {
+      closeAllModals();
+      showLoadingBoard("Dealing board…");
+    }
     try {
       const payload = TRAINING ? { training: true } : { paired: true };
+      if (TRAINING && Number.isInteger(options.seed)) payload.seed = options.seed;
       const preset = activePreset();
       if (preset) {
         payload.search = preset.search;
@@ -425,28 +451,68 @@
       }
       if (oldId) payload.reuseBotFrom = oldId;
       const snap = await api("/api/new", payload);
+      if (!validSnapshot(snap)) throw new Error("The game response was incomplete. Try again.");
       state.pendingMatch = null;
       state.winnerId = null;
       state.mode = null;
       state.discardNeed = -1;
       state.discardSelected = {};
+      closeAllModals();
+      applySnapshot(snap);
+      if (TRAINING && !state.stateless) {
+        try { localStorage.setItem("clairoPractice", snap.id); }
+        catch (_) { toast("Browser saving is unavailable. Download your decisions before leaving.", true); }
+      }
       if (oldId && oldId !== snap.id) {
         api("/api/close", { game: oldId }).catch(() => {});
       }
-      applySnapshot(snap);
-      if (TRAINING) localStorage.setItem("clairoPractice", snap.id);
       toast(TRAINING ? "Place your first settlement." : "Game 1 of 2 — you play Red and go first.");
+      return true;
     } catch (error) {
-      toast(error.message, true);
       state.startupError = error.message;
-      $("#turnPillText").textContent = "Could not start match";
+      if (previous) renderAll();
+      else $("#turnPillText").textContent = "Could not start match";
+      if (fromReset) $("#resetError").textContent = `Couldn't reset. ${error.message}`;
+      else toast(error.message, true);
+      return false;
     } finally {
       state.starting = false;
+      syncResetControls();
       renderCoach();
     }
   }
 
+  function syncResetControls() {
+    const disabled = state.starting || state.busy;
+    $("#newGameBtn").disabled = disabled;
+    const sameBoard = Number.isInteger(state.snap?.config?.seed);
+    $("#restartBoardBtn").hidden = !sameBoard;
+    $("#restartBoardBtn").disabled = disabled || !sameBoard;
+    $("#freshBoardBtn").disabled = disabled;
+    $("#resetClose").disabled = state.starting;
+    $("#resetCancel").disabled = state.starting;
+    $("#resetPane").setAttribute("aria-busy", String(state.starting));
+    $("#resetTitle").textContent = state.starting ? "Resetting game…" : "Reset game";
+  }
+
+  function closeResetPane() {
+    if (!state.starting && $("#resetPane").open) $("#resetPane").close();
+  }
+
+  function openResetPane() {
+    if (state.starting || state.busy) return;
+    closeAllModals();
+    $("#resetError").textContent = "";
+    $("#resetHelp").textContent = state.snap
+      ? "Your current game and review will be replaced."
+      : "Start a fresh practice game.";
+    syncResetControls();
+    $("#resetPane").showModal();
+  }
+
   async function requestNewMatch() {
+    if (state.starting || state.busy) return;
+    if (TRAINING) return openResetPane();
     if (!state.user && !TRAINING) return openAuthModal("login");
     if (state.snap && !state.snap.turn.over) {
       if (!window.confirm("Start a new match? The current unfinished game will not be recorded.")) {
@@ -511,14 +577,37 @@
     }
   }
 
+  function validSnapshot(snap) {
+    return snap && typeof snap.id === "string" && Number.isInteger(snap.revision) && snap.revision >= 0
+      && snap.turn && typeof snap.turn === "object" && snap.config && snap.board
+      && Array.isArray(snap.board.tiles) && Array.isArray(snap.players) && snap.players.length === 2
+      && Array.isArray(snap.actions);
+  }
+
+  function savedReviews(value) {
+    const validMove = move => move && typeof move === "object" && typeof move.label === "string"
+      && typeof move.type === "string" && Number.isFinite(move.preference);
+    return Array.isArray(value) ? value.filter(review => review && Number.isInteger(review.revision)
+      && validMove(review.chosen) && validMove(review.recommended)).slice(-4096) : [];
+  }
+
+  function savedEvents(value) {
+    return Array.isArray(value) ? value.filter(event => event && typeof event.text === "string"
+      && typeof event.actor === "string").slice(-90) : [];
+  }
+
   function applySnapshot(snap) {
-    if (!snap) return;
+    if (!validSnapshot(snap)) throw new Error("The game response was incomplete. Try again.");
+    if (state.snap?.id === snap.id && snap.revision < state.snap.revision) return;
+    const publicReplay = snap.resume?.version === 1 && snap.resume.id === snap.id && Array.isArray(snap.resume.actions);
+    if (publicReplay) state.stateless = true;
+    else if (!state.configLoaded && snap.training) state.stateless = false;
     if (state.stateless && snap.resume) {
       const previous = state.snap?.id === snap.id ? state.snap : null;
-      const reviews = new Map((previous?.coachReviews || []).map(r => [r.revision, r]));
-      for (const review of snap.coachReviews || []) reviews.set(review.revision, review);
+      const reviews = new Map(savedReviews(previous?.coachReviews).map(r => [r.revision, r]));
+      for (const review of savedReviews(snap.coachReviews)) reviews.set(review.revision, review);
       snap.coachReviews = [...reviews.values()].sort((a, b) => a.revision - b.revision);
-      snap.events = [...(previous?.events || []), ...(snap.events || [])].slice(-90);
+      snap.events = [...savedEvents(previous?.events), ...savedEvents(snap.events)].slice(-90);
       try {
         localStorage.setItem("clairoPracticeSave", JSON.stringify({resume:snap.resume, reviews:snap.coachReviews, events:snap.events}));
       } catch (_) { toast("Browser saving is unavailable. Download your decision journal before leaving.", true); }
@@ -557,10 +646,13 @@
   async function poll() {
     if (state.stateless) return;
     if (!state.snap || state.snap.turn.over || state.busy || state.starting || $("#authModal").classList.contains("open")) return;
+    const id = gameId(), revision = state.snap.revision;
     try {
-      const snap = await api(`/api/state?game=${encodeURIComponent(state.snap.id)}`);
+      const snap = await api(`/api/state?game=${encodeURIComponent(id)}`);
+      if (gameId() !== id || state.snap.revision !== revision || state.busy || state.starting) return;
       applySnapshot(snap);
     } catch (error) {
+      if (gameId() !== id || state.snap.revision !== revision || state.busy || state.starting) return;
       if (/gone away|404/.test(error.message)) {
         state.snap = null;
         if (TRAINING) startMatch();
@@ -1130,7 +1222,7 @@
   // ---------------------------------------------------------------- practice coach
 
   async function requestHint() {
-    if (state.coachLoading || !state.snap || !state.snap.turn.humanTurn) return;
+    if (state.coachLoading || state.busy || state.starting || !state.snap || !state.snap.turn.humanTurn || state.snap.turn.over) return;
     const id = gameId(), revision = state.snap.revision;
     state.coachLoading = true;
     state.coachError = "";
@@ -1222,6 +1314,8 @@
     let html = last ? `<div class="coach-last"><span class="coach-badge ${last.matched ? "match" : "explore"}">${last.matched ? "✓" : ""}</span><span>${last.matched ? "Matched Clairo" : "Compare your last move"}<button id="seeDecision">Review</button></span></div>` : "";
     if (snap.turn.over) {
       html += `<div class="coach-empty"><b>Practice complete.</b><p>Review your decisions, save your journal, or deal a new board.</p><button id="finishReview" class="coach-primary">Review decisions</button></div>`;
+    } else if (state.busy || state.starting) {
+      html += `<div class="coach-empty"><b>Updating the game…</b></div>`;
     } else if (!snap.turn.humanTurn) {
       html += `<div class="coach-empty"><b>Clairo is playing…</b></div>`;
     } else if (!state.coach) {
@@ -1238,6 +1332,7 @@
     if ($("#hintBtn")) $("#hintBtn").onclick = requestHint;
     for (const id of ["seeDecision", "finishReview"]) if ($("#" + id)) $("#" + id).onclick = openDecisionReview;
     for (const button of $$("[data-coach-choice]")) button.onclick = () => {
+      if (state.busy || state.starting || !state.coach || state.coach.revision !== state.snap?.revision) return;
       state.coachHighlight = state.coach.choices[Number(button.dataset.coachChoice)];
       const modes = { BUILD_SETTLEMENT: "settlement", BUILD_CITY: "city", BUILD_ROAD: "road" };
       if (modes[state.coachHighlight.type]) state.mode = modes[state.coachHighlight.type];
@@ -1300,6 +1395,7 @@
   };
 
   function playDevCard(actionType) {
+    if (state.busy || state.starting || !state.snap || !state.snap.turn.humanTurn || state.snap.turn.over) return;
     if (actionType === "PLAY_YEAR_OF_PLENTY") return openYearOfPlenty();
     if (actionType === "PLAY_MONOPOLY") return openMonopoly();
     const action = actionOf(actionType);
@@ -1312,7 +1408,7 @@
     const human = snap.players.find((player) => !player.isBot);
     const resources = human.resources || [0, 0, 0, 0, 0];
     const tradableSet = new Set(
-      (snap.turn.humanTurn && !snap.turn.over && !snap.turn.initial && !snap.turn.discarding && !snap.turn.movingRobber)
+      (snap.turn.humanTurn && !state.busy && !state.starting && !snap.turn.over && !snap.turn.initial && !snap.turn.discarding && !snap.turn.movingRobber)
         ? (snap.trades || []).map((t) => t.give)
         : []
     );
@@ -1336,7 +1432,7 @@
       const card = DEV[key];
       if (!card) return;
       const playType = DEV_PLAY_ACTION[key];
-      const canPlay = Boolean(playType && snap.turn.humanTurn && !snap.turn.over && hasAction(playType));
+      const canPlay = Boolean(playType && snap.turn.humanTurn && !state.busy && !state.starting && !snap.turn.over && hasAction(playType));
       const isVp = key === "VICTORY_POINT";
       devs.push(`<button type="button" class="dev-mini-card${isVp ? " vp" : ""}${canPlay ? " playable" : ""}"
         ${canPlay ? `data-hand-dev="${playType}"` : "disabled"}
@@ -1489,7 +1585,7 @@
 
   function buildButton(kind, title, cls, remaining) {
     const type = kind === "road" ? "BUILD_ROAD" : kind === "settlement" ? "BUILD_SETTLEMENT" : "BUILD_CITY";
-    const disabled = !hasAction(type) || !targetCount(type);
+    const disabled = state.busy || state.starting || !hasAction(type) || !targetCount(type);
     const icon = kind === "road" ? "i-road" : kind === "settlement" ? "i-house" : "i-city";
     return `<button class="col-btn ${cls} ${state.mode === kind ? "active" : ""}" data-build="${kind}" ${disabled ? "disabled" : ""}
       title="Build ${title} (${remaining} left)">
@@ -1514,6 +1610,10 @@
     renderTurnPill();
     const turn = snap.turn;
     const panel = $("#controlsPanel");
+    if (state.busy) {
+      panel.innerHTML = `<div class="dock-note" role="status">Updating move…</div>`;
+      return;
+    }
     if (turn.over) {
       if (snap.match && snap.match.canNextLeg) {
         panel.innerHTML = `<button class="col-cta" id="panelNextLegBtn">Play Game 2 (Flipped)</button>`;
@@ -1608,6 +1708,7 @@
 
     for (const button of $$("[data-build]")) {
       button.onclick = () => {
+        if (state.busy || state.starting) return;
         const mode = button.dataset.build;
         state.mode = state.mode === mode ? null : mode;
         renderBoard();
@@ -1620,6 +1721,31 @@
     };
     $("#tradeBtn").onclick = () => openTrade();
     if ($("#endTurn")) $("#endTurn").onclick = () => { if (end) sendAction(end.index); };
+  }
+
+  function renderEvaluation() {
+    const snap = state.snap;
+    const estimate = snap?.evaluation;
+    const valid = TRAINING && estimate && typeof estimate.human === "number"
+      && Number.isFinite(estimate.human) && estimate.revision === snap.revision;
+    document.body.classList.toggle("has-evaluation", Boolean(valid));
+    if (!valid) return;
+    const panel = $("#evaluationPanel");
+    const human = snap.players.find(player => !player.isBot);
+    const color = human?.color === "blue" ? "blue" : "red";
+    const probability = Math.max(0, Math.min(1, estimate.human));
+    const percent = Math.round(probability * 100);
+    const display = !snap.turn.over && percent === 0 ? "<1%"
+      : !snap.turn.over && percent === 100 ? ">99%" : `${percent}%`;
+    panel.style.setProperty("--human-color", PLAYER[color].hi);
+    panel.style.setProperty("--bot-color", PLAYER[color === "red" ? "blue" : "red"].hi);
+    panel.style.setProperty("--human-share", `${probability * 100}%`);
+    panel.setAttribute("aria-busy", String(state.busy || state.starting));
+    panel.classList.toggle("updating", state.busy || state.starting);
+    panel.title = `You: ${display} · Clairo: ${100 - percent}%. Clairo's model estimate; dice and hidden cards can change the outcome.`;
+    $("#evaluationValue").textContent = display;
+    $("#evaluationTrack").setAttribute("aria-valuenow", String(percent));
+    $("#evaluationTrack").setAttribute("aria-valuetext", `${display} estimated chance for you`);
   }
 
   function humanTurnInstruction() {
@@ -1635,6 +1761,8 @@
   }
 
   function renderTurnPill() {
+    syncResetControls();
+    renderEvaluation();
     const snap = state.snap;
     if (!snap) return;
     const pill = $("#turnPill");
@@ -1673,6 +1801,7 @@
   // ---------------------------------------------------------------- interaction
 
   function onBoardClick(event) {
+    if (state.busy || state.starting || $("#resetPane").open || $("#reviewPane").open) return;
     const hit = event.target.closest("[data-kind]");
     if (!hit) {
       if (state.mode) {
@@ -1706,6 +1835,7 @@
   // ---------------------------------------------------------------- discard
 
   function openDiscard() {
+    if (state.busy || state.starting || !state.snap || !state.snap.turn.discarding) return;
     $("#discardModal").classList.add("open");
     renderDiscard(true);
   }
@@ -1735,12 +1865,12 @@
       const palette = RES[resource];
       const have = resources[index] || 0;
       const picked = state.discardSelected[resource] || 0;
-      const canAdd = have > picked && selectedTotal < turn.remainingDiscards;
+      const canAdd = !state.busy && have > picked && selectedTotal < turn.remainingDiscards;
       return `<div class="pick-card ${picked ? "selected" : ""} ${have ? "" : "disabled"}"
         ${canAdd ? `data-discard-card="${resource}"` : ""}
         style="--card-hi:${palette.hi};--card-lo:${palette.lo}"
         title="${canAdd ? `Click to discard 1 ${palette.name}` : palette.name}">
-        ${picked ? `<button type="button" class="minus" data-minus="${resource}" aria-label="Remove ${palette.name}">−</button>` : ""}
+        ${picked ? `<button type="button" class="minus" data-minus="${resource}" ${state.busy ? "disabled" : ""} aria-label="Remove ${palette.name}">−</button>` : ""}
         <svg class="rc-icon"><use href="#${palette.icon}"/></svg>
         <div class="pick-name">${palette.name}</div>
         <div class="pick-count">${picked} / ${have}</div>
@@ -1748,7 +1878,7 @@
     }).join("");
     for (const card of $$("[data-discard-card]")) {
       card.onclick = (e) => {
-        if (e.target.closest("[data-minus]")) return;
+        if (state.busy || state.starting || e.target.closest("[data-minus]")) return;
         const resource = card.dataset.discardCard;
         const selected = Object.values(state.discardSelected).reduce((a, b) => a + b, 0);
         if (selected < turn.remainingDiscards) {
@@ -1760,20 +1890,26 @@
     for (const button of $$("[data-minus]")) {
       button.onclick = (e) => {
         e.stopPropagation();
+        if (state.busy || state.starting) return;
         const resource = button.dataset.minus;
         state.discardSelected[resource] = Math.max(0, (state.discardSelected[resource] || 0) - 1);
         renderDiscard();
       };
     }
     $("#discardCount").textContent = `${selectedTotal} / ${turn.remainingDiscards} selected`;
-    $("#discardBtn").disabled = selectedTotal !== turn.remainingDiscards;
+    $("#discardBtn").disabled = state.busy || selectedTotal !== turn.remainingDiscards;
     $("#discardBtn").onclick = async () => {
+      if (state.busy || state.starting || selectedTotal !== turn.remainingDiscards) return;
       const resources = [];
       for (const resource of RESOURCES) {
         for (let i = 0; i < (state.discardSelected[resource] || 0); i += 1) resources.push(resource);
       }
       state.busy = true;
       renderTurnPill();
+      renderControls();
+      renderHand();
+      renderCoach();
+      renderDiscard();
       try {
         const snap = await api("/api/discard", { game: gameId(), resources, revision: state.snap.revision });
         state.discardNeed = -1;
@@ -1786,6 +1922,9 @@
         state.busy = false;
         renderTurnPill();
         renderControls();
+        renderHand();
+        renderCoach();
+        renderDiscard();
       }
     };
   }
@@ -1998,6 +2137,7 @@
   }
 
   function openTrade(preselectGive = null) {
+    if (state.busy || state.starting || !state.snap || !state.snap.turn.humanTurn || state.snap.turn.over) return;
     const rows = state.snap.trades || [];
     const tradeMap = new Map(rows.map((r) => [r.give, r]));
     state.trade = { gives: [], gets: [], tradeMap };
@@ -2015,6 +2155,10 @@
     const snap = state.snap;
     const t = state.trade;
     if (!snap || !t) return;
+    if (state.busy) {
+      body.innerHTML = `<div class="empty-note" role="status">Trading…</div>`;
+      return;
+    }
     const rows = snap.trades || [];
     const tradeMap = new Map(rows.map((r) => [r.give, r]));
     t.tradeMap = tradeMap;
@@ -2171,18 +2315,21 @@
       renderTrade();
     };
     $("#tradeConfirmBtn").onclick = async () => {
-      if (!pairs || state.busy) return;
-      const btn = $("#tradeConfirmBtn");
-      btn.disabled = true;
-      btn.textContent = "Trading…";
+      if (!pairs || state.busy || state.starting) return;
+      let completed = 0;
       state.busy = true;
       renderTurnPill();
+      renderControls();
+      renderDice();
+      renderHand();
+      renderCoach();
+      renderTrade();
       try {
         for (const [giveRes, getRes] of pairs) {
           const freshRows = (state.snap && state.snap.trades) || [];
           const row = freshRows.find((r) => r.give === giveRes);
           const ask = row && row.get.find((x) => x.resource === getRes);
-          if (!ask) break;
+          if (!ask) throw new Error("The remaining trade is no longer available.");
           const nextSnap = await api("/api/action", {
             game: gameId(),
             index: ask.index,
@@ -2191,14 +2338,22 @@
           });
           state.mode = null;
           applySnapshot(nextSnap);
+          completed += 1;
         }
         $("#tradeModal").classList.remove("open");
       } catch (error) {
-        toast(error.message, true);
+        const remaining = pairs.slice(completed);
+        state.trade = { gives: remaining.map(([give]) => give), gets: remaining.map(([, get]) => get),
+          tradeMap: new Map((state.snap?.trades || []).map((row) => [row.give, row])) };
+        toast(`${completed ? `${completed} trade${completed === 1 ? "" : "s"} completed. ` : ""}${error.message}`, true);
       } finally {
         state.busy = false;
         renderTurnPill();
         renderControls();
+        renderDice();
+        renderHand();
+        renderCoach();
+        if ($("#tradeModal").classList.contains("open")) renderTrade();
       }
     };
   }
@@ -2302,6 +2457,7 @@
   // ---------------------------------------------------------------- modal helpers
 
   function closeAllModals() {
+    if ($("#resetPane").open) $("#resetPane").close();
     if ($("#reviewPane").open) $("#reviewPane").close();
     for (const modal of $$(".modal")) modal.classList.remove("open");
   }
@@ -2326,6 +2482,13 @@
     $("#accountBtn").onclick = () => (state.user ? openStatsModal() : openAuthModal("login"));
     $("#logoutBtn").onclick = logout;
     $("#newGameBtn").onclick = requestNewMatch;
+    $("#resetClose").onclick = closeResetPane;
+    $("#resetCancel").onclick = closeResetPane;
+    $("#resetPane").addEventListener("cancel", (event) => {
+      if (state.starting) event.preventDefault();
+    });
+    $("#restartBoardBtn").onclick = () => startMatch({ fromReset: true, seed: state.snap?.config?.seed });
+    $("#freshBoardBtn").onclick = () => startMatch({ fromReset: true });
     if ($("#presetSelect")) {
       $("#presetSelect").addEventListener("change", async (e) => {
         const nextIdx = Number(e.target.value);
@@ -2377,7 +2540,7 @@
 
     // Colonist-style keyboard shortcuts (Space Roll/End, R/S/C Build, T Trade, D Dev, K Knight, Esc Cancel)
     document.addEventListener("keydown", (event) => {
-      if ($("#reviewPane").open) return;
+      if ($("#reviewPane").open || $("#resetPane").open) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       const tag = (event.target && event.target.tagName) || "";
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
@@ -2445,23 +2608,39 @@
         $("#trainingLink").target = "_blank";
         $("#trainingLink").rel = "noopener";
       }
-      $("#newGameBtn").textContent = "New board";
+      $("#newGameBtn").textContent = "Reset";
+      $("#newGameBtn").title = "Restart this board or deal a new one";
+      $("#newGameBtn").setAttribute("aria-haspopup", "dialog");
+      $("#newGameBtn").setAttribute("aria-controls", "resetPane");
       $(".brand-copy b").textContent = "CLAIRO";
       $(".brand-copy span").textContent = "CATAN PRACTICE";
       let restored = false;
       let saved;
-      try { saved = localStorage.getItem(state.stateless ? "clairoPracticeSave" : "clairoPractice"); } catch (_) {}
+      try {
+        saved = localStorage.getItem(state.stateless ? "clairoPracticeSave" : "clairoPractice");
+        if (!state.configLoaded) {
+          const publicSave = localStorage.getItem("clairoPracticeSave");
+          if (publicSave) { saved = publicSave; state.stateless = true; }
+        }
+      } catch (_) {}
       if (saved) try {
         let snap;
         if (state.stateless) {
           const record = JSON.parse(saved);
+          if (!record || typeof record !== "object" || !record.resume) throw new Error("Invalid practice save");
           snap = await api("/api/state", {resume:record.resume});
-          state.snap = {id:snap.id, revision:-1, coachReviews:record.reviews || [], events:record.events || []};
+          if (!validSnapshot(snap)) throw new Error("Incomplete restored game");
+          snap.coachReviews = [...savedReviews(record.reviews), ...savedReviews(snap.coachReviews)];
+          snap.events = [...savedEvents(record.events), ...savedEvents(snap.events)].slice(-90);
         } else {
           snap = await api(`/api/state?game=${encodeURIComponent(saved)}`);
         }
         if (snap.training) { applySnapshot(snap); restored = true; }
-      } catch (_) { toast("Couldn't restore the saved game. Starting a fresh board.", true); }
+      } catch (_) {
+        state.snap = null;
+        document.body.classList.remove("has-evaluation", "your-turn");
+        toast("Couldn't restore the saved game. Starting a fresh board.", true);
+      }
       if (!restored) await startMatch();
     } else {
       await refreshMe();

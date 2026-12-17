@@ -6,6 +6,7 @@ opening search for setup placements, and whole-turn plan-and-reply search.
 """
 from __future__ import annotations
 
+import math
 import re
 from pathlib import Path
 
@@ -116,6 +117,35 @@ class Bot:
         logits = net(**x, mask=torch.as_tensor(b.mask[:1], device=self.device).bool())[0][0]
         indices = [self.spaces.space.index(a, game) for a in game.playable_actions]
         return logits[indices].float().softmax(-1).cpu().tolist()
+
+    @torch.no_grad()
+    def estimate_win(self, game, seat: int) -> float:
+        """The actor's win estimate from this seat's ordinary observation.
+
+        This is a model prediction, not a calibrated guarantee. A fresh buffer
+        keeps evaluation independent of move selection and its random state.
+        """
+        if type(seat) is not int or seat not in (0, 1):
+            raise ValueError("evaluation seat must be 0 or 1")
+        fast = cpp.FastGame(game, 0)
+        b = _Buffers(self.spaces.size, self.version)
+        b.ensure(1)
+        fast.encode(seat, b.tiles[0], b.nodes[0], b.edges[0],
+                    b.players[0], b.glob[0], b.mask[0], self.version)
+        x = {k: torch.as_tensor(getattr(b, k)[:1], device=self.device)
+             for k in ("tiles", "nodes", "edges", "players", "glob")}
+        win_logit = getattr(self.actor, "win_logit", None)
+        value_only = getattr(self.actor, "value_only", None)
+        if callable(win_logit):
+            probability = torch.sigmoid(win_logit(**x).float())[0]
+        elif callable(value_only):
+            probability = (value_only(**x).float()[0] + 1.0) * 0.5
+        else:
+            probability = torch.sigmoid(self.actor(**x)[2].float())[0]
+        estimate = float(probability)
+        if not math.isfinite(estimate):
+            raise ValueError("the model could not estimate this position")
+        return min(1.0, max(0.0, estimate))
 
     @torch.no_grad()
     def _network(self, fast, net=None) -> tuple[int, float]:

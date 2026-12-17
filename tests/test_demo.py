@@ -29,7 +29,7 @@ class DemoTests(unittest.TestCase):
             self.assertEqual(game['players'], repeated['players'])
             self.assertEqual(game['coachReviews'], repeated['coachReviews'])
             restored = b.call('/api/state', {'resume':game['resume']})
-            for key in ('actions', 'board', 'players', 'turn', 'resume'):
+            for key in ('actions', 'board', 'players', 'turn', 'resume', 'evaluation'):
                 self.assertEqual(game[key], restored[key], key)
             self.assertFalse(game['bot']['thinking'])
             self.assertTrue(game['turn']['humanTurn'])
@@ -40,7 +40,7 @@ class DemoTests(unittest.TestCase):
         game = runtime.call('/api/new', {'training':True, 'seed':42})
         for override in ({'actions':[-1]}, {'actions':[999]}, {'actions':[True]},
                          {'actions':[0]*(MAX_ACTIONS+1)}, {'seed':-1},
-                         {'id':'not-a-game'}, {'version':2}, {'resigned':'yes'}):
+                         {'id':'not-a-game'}, {'version':2}, {'version':True}, {'version':1.0}, {'resigned':'yes'}):
             with self.subTest(override=next(iter(override))):
                 record = dict(game['resume'], **override)
                 with self.assertRaises(ValueError):
@@ -60,8 +60,11 @@ class DemoTests(unittest.TestCase):
         self.assertEqual(game['resume'], before)
         ended = runtime.call('/api/resign', {'resume':game['resume']})
         restored = self.runtime().call('/api/state', {'resume':ended['resume']})
+        self.assertEqual(ended['revision'], restored['revision'])
         self.assertTrue(restored['turn']['over'])
         self.assertTrue(restored['turn']['resigned'])
+        self.assertEqual(restored['evaluation']['human'], 0.0)
+        self.assertEqual(restored['evaluation']['revision'], restored['revision'])
         self.assertFalse(restored['match']['paired'])
 
     def test_complete_game_through_stateless_requests(self):
@@ -76,6 +79,18 @@ class DemoTests(unittest.TestCase):
         restored = self.runtime().call('/api/state', {'resume':game['resume']})
         self.assertEqual(game['players'], restored['players'])
         self.assertEqual(game['board'], restored['board'])
+        self.assertEqual(game['evaluation'], restored['evaluation'])
+        self.assertEqual(game['evaluation']['human'], float(game['turn']['humanWon']))
+
+    def test_estimation_failure_does_not_fail_the_game(self):
+        from unittest.mock import patch
+        runtime = self.runtime()
+        with patch.object(self.bot, 'estimate_win', side_effect=RuntimeError('unavailable')):
+            with self.assertLogs('catanbot.web.demo', level='WARNING'):
+                game = runtime.call('/api/new', {'training':True, 'seed':42})
+        self.assertIsNone(game['evaluation'])
+        self.assertTrue(game['turn']['humanTurn'])
+        self.assertGreater(len(game['actions']), 0)
 
 
 if __name__ == '__main__':

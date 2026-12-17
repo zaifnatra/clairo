@@ -62,6 +62,7 @@ Open http://127.0.0.1:8778/train. On Windows, activate the environment with `.ve
 ```sh
 python -m unittest discover -s tests -v
 node --check catanbot/web/static/app.js
+node --test tests/frontend.test.cjs
 ```
 
 ## Model

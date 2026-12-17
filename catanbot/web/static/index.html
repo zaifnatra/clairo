@@ -10,7 +10,7 @@
 <title>Clairo</title>
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/style.css?v=trainer4">
-<link rel="stylesheet" href="/static/tabletop.css?v=7">
+<link rel="stylesheet" href="/static/tabletop.css?v=8">
 </head>
 <body>
 <svg class="defs" aria-hidden="true">
@@ -239,6 +239,15 @@
 
     <!-- Centered ocean board -->
     <div class="board-stage" id="boardStage">
+      <aside id="evaluationPanel" class="evaluation-panel" aria-label="Clairo win estimate">
+        <span class="evaluation-label">AI estimate</span>
+        <div id="evaluationTrack" class="evaluation-track" role="meter" aria-label="Your estimated chance of winning" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50">
+          <div id="evaluationHuman" class="evaluation-human"></div>
+          <span class="evaluation-midpoint"></span>
+        </div>
+        <span id="evaluationValue" class="evaluation-value">—</span>
+        <span class="evaluation-side">You</span>
+      </aside>
       <svg id="board" role="img" aria-label="Game board"></svg>
       <div class="toast" id="toast"></div>
     </div>
@@ -274,6 +283,20 @@
     </section>
   </aside>
 </div>
+
+<dialog id="resetPane" class="review-pane reset-pane" aria-labelledby="resetTitle" aria-describedby="resetHelp">
+  <header class="review-header">
+    <div><h2 id="resetTitle">Reset game</h2></div>
+    <div class="review-actions"><button id="resetClose" type="button">Close</button></div>
+  </header>
+  <p id="resetHelp" class="reset-help">Your current game and review will be replaced.</p>
+  <div class="reset-options">
+    <button id="restartBoardBtn" class="reset-option" type="button"><strong>Restart this board</strong><span>Same map, fresh game.</span></button>
+    <button id="freshBoardBtn" class="reset-option" type="button"><strong>New board</strong><span>New map, fresh game.</span></button>
+  </div>
+  <p id="resetError" class="reset-error" role="alert"></p>
+  <footer class="review-actions"><button id="resetCancel" type="button" autofocus>Cancel</button></footer>
+</dialog>
 
 <dialog id="reviewPane" class="review-pane" aria-labelledby="reviewTitle" aria-describedby="reviewHelp">
   <header class="review-header">
@@ -369,6 +392,6 @@
   </div>
 </div>
 
-<script src="/static/app.js?v=trainer7"></script>
+<script src="/static/app.js?v=trainer8"></script>
 </body>
 </html>
