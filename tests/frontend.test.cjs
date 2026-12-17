@@ -8,7 +8,7 @@ const app = fs.readFileSync(path.join(__dirname, '../catanbot/web/static/app.js'
 // Isolate request/state behavior without a browser or production test hooks.
 const hooks = `
   renderAll = renderTurnPill = renderControls = renderDice = renderHand = renderCoach = renderEvaluation = () => {};
-  globalThis.trainer = { state, api, sendAction, startMatch, renderDiscard, renderTrade, poll, applySnapshot, savedReviews, savedEvents, onBoardKeydown, syncBoardTargetFocus, bind, reviewMoveLabel, reviewFact, openLegacyModal, closeLegacyModal, handleModalKeyboard, capturePickerFocus, restorePickerFocus, canDiscardCard, openDiscard, resumeOrStartMatch, playNextLeg, resignGame, refreshInteractivePanels, validPracticeReplay };
+  globalThis.trainer = { state, api, sendAction, startMatch, renderDiscard, renderTrade, poll, applySnapshot, savedReviews, savedEvents, onBoardKeydown, syncBoardTargetFocus, bind, reviewMoveLabel, reviewFact, openLegacyModal, closeLegacyModal, handleModalKeyboard, capturePickerFocus, restorePickerFocus, canDiscardCard, openDiscard, resumeOrStartMatch, playNextLeg, resignGame, refreshInteractivePanels, validPracticeReplay, initializePracticeGame, restorePracticeGame };
 `;
 assert.ok(app.includes('  boot();'), 'the app bootstrap must remain discoverable');
 
@@ -33,7 +33,7 @@ function response(value, status = 200) {
   return { ok: status < 400, status, statusText: 'Error', json: async () => value };
 }
 
-function fixture(transport, { realHand = false, realControls = false, legacy = false } = {}) {
+function fixture(transport, { realHand = false, realControls = false, realCoach = false, legacy = false } = {}) {
   const nodes = new Map(), timers = new Map(), calls = [], listeners = new Map();
   let timerId = 0;
   const document = { activeElement: null };
@@ -77,9 +77,11 @@ function fixture(transport, { realHand = false, realControls = false, legacy = f
     'renderAll = renderTurnPill = renderControls = renderDice = renderHand = renderCoach = renderEvaluation = () => {};',
     'renderTurnPill = renderControls = renderDice = renderCoach = renderEvaluation = showLoadingBoard = () => {}; renderAll = () => renderHand();'
   ) : hooks;
+  if (realCoach) selectedHooks = 'const savedRenderCoach = renderCoach;\n' + selectedHooks + '\nrenderCoach = savedRenderCoach;';
   if (realControls) selectedHooks = 'const savedRenderControls = renderControls;\n' + selectedHooks + '\nrenderControls = savedRenderControls;';
   vm.runInContext(app.replace('  boot();', selectedHooks), context);
   context.trainer.state.snap = snapshot();
+  if (realCoach) context.document.body = node('#body');
   return { ...context.trainer, node, calls, storage, listeners, document,
     timeout() { for (const timer of timers.values()) if (timer.ms === 45000) timer.callback(); } };
 }
@@ -698,4 +700,74 @@ test('identical retries and saved-prefix extensions still save normally', () => 
     assert.equal(f.state.saveConflictId, null);
     assert.doesNotMatch(f.node('#toast').textContent, /Another tab/);
   }
+});
+
+
+test('saved-game restore503 preserves the save and retries restore rather than starting new', async () => {
+  let fails = true;
+  const id = '2'.repeat(32), resume = { version: 1, id, seed: 123, actions: [0, 1] };
+  const f = fixture(url => {
+    assert.equal(url, '/api/state');
+    return fails ? response({ error: 'Temporarily unavailable' }, 503)
+      : response(snapshot({ id, revision: 2, training: true, resume }));
+  }, { realHand: true, realCoach: true });
+  f.state.snap = null;
+  f.state.stateless = true;
+  f.state.configLoaded = true;
+  const original = JSON.stringify({ resume, reviews: [], events: [] });
+  f.storage.set('clairoPracticeSave', original);
+  await f.initializePracticeGame();
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.storage.get('clairoPracticeSave'), original);
+  assert.equal(f.state.snap, null);
+  assert.equal(f.state.starting, false);
+  assert.match(f.node('#controlsPanel').innerHTML, /Retry saved game/);
+  assert.doesNotMatch(f.node('#coachContent').innerHTML, /retryStart/);
+  assert.equal(f.document.activeElement, f.node('#retrySavedGame'));
+  assert.match(f.state.startupError, /Temporarily unavailable/);
+  fails = false;
+  f.node('#retrySavedGame').isConnected = false; // Loading replaces the dock button.
+  assert.equal(await f.node('#retrySavedGame').onclick(), true);
+  assert.equal(f.document.activeElement, f.node('#newGameBtn'));
+  assert.equal(f.calls.length, 2);
+  assert.equal(f.calls.some(call => call.url === '/api/new'), false);
+  assert.equal(f.state.snap.id, id);
+  assert.equal(f.state.pendingPracticeSave, null);
+  assert.equal(f.state.startupError, '');
+});
+
+test('malformed local saves remain intact until a deliberate successful Reset', async () => {
+  const id = '3'.repeat(32), resume = { version: 1, id, seed: 123, actions: [] };
+  const f = fixture(url => {
+    assert.equal(url, '/api/new');
+    return response(snapshot({ id, revision: 0, training: true, resume }));
+  }, { realHand: true, realCoach: true });
+  f.state.snap = null;
+  f.state.stateless = true;
+  f.state.configLoaded = true;
+  f.storage.set('clairoPracticeSave', '{bad json');
+  await f.initializePracticeGame();
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.storage.get('clairoPracticeSave'), '{bad json');
+  assert.equal(await f.node('#retrySavedGame').onclick(), false);
+  assert.equal(f.calls.length, 0);
+  f.bind();
+  f.node('#newGameBtn').onclick();
+  assert.equal(f.node('#resetPane').open, true);
+  assert.equal(await f.node('#freshBoardBtn').onclick(), true);
+  assert.equal(f.calls.length, 1);
+  assert.equal(JSON.parse(f.storage.get('clairoPracticeSave')).resume.id, id);
+  assert.equal(f.state.pendingPracticeSave, null);
+  assert.equal(f.state.startupError, '');
+});
+
+
+test('fresh-start failure keeps its coach retry separate from saved-game recovery', async () => {
+  const f = fixture(() => response({ error: 'Temporarily unavailable' }, 503), { realHand: true, realCoach: true });
+  f.state.snap = null;
+  assert.equal(await f.startMatch(), false);
+  assert.equal(f.state.pendingPracticeSave, null);
+  assert.match(f.node('#coachContent').innerHTML, /id="retryStart"/);
+  assert.doesNotMatch(f.node('#coachContent').innerHTML, /Retry saved game/);
+  assert.equal(typeof f.node('#retryStart').onclick, 'function');
 });

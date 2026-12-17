@@ -66,6 +66,8 @@
     configLoaded: false,
     startupError: "",
     saveConflictId: null,
+    pendingPracticeSave: null,
+    pendingPracticeStateless: false,
   };
 
   // ---------------------------------------------------------------- fetch/poll
@@ -115,7 +117,7 @@
 
   function refreshInteractivePanels() {
     syncResetControls();
-    if (!state.snap) return;
+    if (!state.snap) { renderCoach(); return; }
     renderControls();
     renderHand();
     renderDice();
@@ -486,6 +488,9 @@
       state.discardSelected = {};
       closeAllModals();
       applySnapshot(snap);
+      state.pendingPracticeSave = null;
+      state.pendingPracticeStateless = false;
+      state.startupError = "";
       if (TRAINING && !state.stateless) {
         try { localStorage.setItem("clairoPractice", snap.id); }
         catch (_) { toast("Browser saving is unavailable. Download your decisions before leaving.", true); }
@@ -534,8 +539,8 @@
     resetOpener = document.activeElement;
     closeAllModals();
     $("#resetError").textContent = "";
-    $("#resetHelp").textContent = state.snap
-      ? "Your current game and review will be replaced."
+    $("#resetHelp").textContent = state.snap || state.pendingPracticeSave != null
+      ? "Your game and review will be replaced."
       : "Start a fresh practice game.";
     syncResetControls();
     $("#resetPane").showModal();
@@ -1379,8 +1384,8 @@
     $("#reviewCount").textContent = reviews.length;
     const content = $("#coachContent");
     if (!snap) {
-      content.innerHTML = state.startupError
-        ? `<p role="alert">${escapeHtml(state.startupError)}</p><button id="retryStart" class="coach-primary">Try again</button>`
+      content.innerHTML = state.pendingPracticeSave != null ? "" : state.startupError
+        ? `<p role="alert">${escapeHtml(state.startupError)}</p><button id="retryStart" class="coach-primary" ${state.starting ? "disabled" : ""}>Try again</button>`
         : `<p>Preparing your practice board…</p>`;
       if ($("#retryStart")) $("#retryStart").onclick = startMatch;
       return;
@@ -2837,6 +2842,73 @@
     });
   }
 
+  async function restorePracticeGame(saved = state.pendingPracticeSave, stateless = state.pendingPracticeStateless) {
+    if (state.starting || state.busy || saved == null) return false;
+    state.pendingPracticeSave = saved;
+    state.pendingPracticeStateless = stateless;
+    state.stateless = stateless;
+    state.starting = true;
+    state.startupError = "";
+    syncResetControls();
+    showLoadingBoard("Restoring saved game…");
+    renderCoach();
+    try {
+      let snap, expectedId;
+      if (stateless) {
+        const record = JSON.parse(saved);
+        if (!record || typeof record !== "object" || !validPracticeReplay(record.resume)) throw new Error("Invalid practice save.");
+        expectedId = record.resume.id;
+        snap = await api("/api/state", {resume:record.resume});
+        if (!validSnapshot(snap)) throw new Error("Incomplete restored game.");
+        snap.coachReviews = [...savedReviews(record.reviews), ...savedReviews(snap.coachReviews)];
+        snap.events = [...savedEvents(record.events), ...savedEvents(snap.events)].slice(-90);
+      } else {
+        expectedId = saved;
+        snap = await api(`/api/state?game=${encodeURIComponent(saved)}`);
+      }
+      if (!validSnapshot(snap) || !snap.training || snap.id !== expectedId) throw new Error("The saved game could not be restored.");
+      closeAllModals();
+      applySnapshot(snap);
+      state.pendingPracticeSave = null;
+      state.pendingPracticeStateless = false;
+      state.startupError = "";
+      return true;
+    } catch (error) {
+      state.startupError = `Couldn't restore your saved game. ${error.message}`;
+      if (!state.snap) {
+        document.body.classList.remove("has-evaluation", "your-turn");
+        $("#turnPillText").textContent = "Saved game unavailable";
+        $("#promptPanel").innerHTML = `<div class="prompt-title">Saved game unavailable</div>`;
+        $("#controlsPanel").innerHTML = `<div class="dock-note" role="alert">Couldn't restore your game.</div><button id="retrySavedGame" class="col-cta">Retry saved game</button>`;
+        $("#retrySavedGame").onclick = () => restorePracticeGame();
+      }
+      return false;
+    } finally {
+      state.starting = false;
+      refreshInteractivePanels();
+      if (!document.activeElement || document.activeElement === document.body || document.activeElement.isConnected === false) {
+        if (state.snap) {
+          const targets = [...$("#board").querySelectorAll("[data-kind]")];
+          if (targets.length) focusBoardTarget(targets.find(target => target.tabIndex === 0) || targets[0], targets);
+          else restoreControlFocus(null, modalFocusTargets($("#controlsPanel"))[0]);
+        } else if (state.pendingPracticeSave != null) $("#retrySavedGame").focus();
+      }
+    }
+  }
+
+  async function initializePracticeGame() {
+    let saved;
+    try {
+      saved = localStorage.getItem(state.stateless ? "clairoPracticeSave" : "clairoPractice");
+      if (!state.configLoaded) {
+        const publicSave = localStorage.getItem("clairoPracticeSave");
+        if (publicSave != null) { saved = publicSave; state.stateless = true; }
+      }
+    } catch (_) {}
+    if (saved != null) await restorePracticeGame(saved, state.stateless);
+    else await startMatch();
+  }
+
   async function boot() {
     bind();
     await loadConfig();
@@ -2861,34 +2933,7 @@
       $("#newGameBtn").setAttribute("aria-controls", "resetPane");
       $(".brand-copy b").textContent = "CLAIRO";
       $(".brand-copy span").textContent = "CATAN PRACTICE";
-      let restored = false;
-      let saved;
-      try {
-        saved = localStorage.getItem(state.stateless ? "clairoPracticeSave" : "clairoPractice");
-        if (!state.configLoaded) {
-          const publicSave = localStorage.getItem("clairoPracticeSave");
-          if (publicSave) { saved = publicSave; state.stateless = true; }
-        }
-      } catch (_) {}
-      if (saved) try {
-        let snap;
-        if (state.stateless) {
-          const record = JSON.parse(saved);
-          if (!record || typeof record !== "object" || !validPracticeReplay(record.resume)) throw new Error("Invalid practice save");
-          snap = await api("/api/state", {resume:record.resume});
-          if (!validSnapshot(snap)) throw new Error("Incomplete restored game");
-          snap.coachReviews = [...savedReviews(record.reviews), ...savedReviews(snap.coachReviews)];
-          snap.events = [...savedEvents(record.events), ...savedEvents(snap.events)].slice(-90);
-        } else {
-          snap = await api(`/api/state?game=${encodeURIComponent(saved)}`);
-        }
-        if (snap.training) { applySnapshot(snap); restored = true; }
-      } catch (_) {
-        state.snap = null;
-        document.body.classList.remove("has-evaluation", "your-turn");
-        toast("Couldn't restore the saved game. Starting a fresh board.", true);
-      }
-      if (!restored) await startMatch();
+      await initializePracticeGame();
     } else {
       await refreshMe();
       if (!state.user) {
