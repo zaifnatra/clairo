@@ -386,3 +386,32 @@
 
 .evaluation-side { font-size: 8px; }
 .evaluation-panel.updating { opacity: .55; }
+
+/* Stable label contrast across bright and dark resource colors. */
+.training .resource-card .rc-name { background: #213c44; color: #f1f0e6; }
+.training .resource-card .rc-icon { filter: drop-shadow(0 1px 0 #243b31); }
+.training .resource-card.empty { opacity: 1; background: var(--card-lo); border-color: #718184; }
+.training .resource-card.empty .rc-icon { opacity: .5; }
+.training .resource-card.empty .rc-name { color: #d7dfd9; background: #293f43; }
+
+/* Focused board targets mirror the visible placement cue. */
+.training .hit-node:focus-visible { outline: none; stroke: #fff5bd; stroke-width: .055; fill: #f3d77b3d; }
+.training .legal-node:focus-within .halo-outer { fill: #fff5bd; }
+.training .hit-edge:focus-visible { outline: none; stroke: #fff5bd; stroke-width: .17; }
+.training .robber-target:focus-visible { outline: none; }
+.training .robber-target:focus-visible .robber-hex-fill { fill: #f3d77b33; stroke: #fff5bd; stroke-width: .075; stroke-dasharray: none; }
+.training .decision-row summary:focus-visible,
+.training .evaluation-panel:focus-visible { outline: 2px solid #a17827; outline-offset: 2px; }
+
+@media (pointer: coarse) {
+  .training .modal-head .icon-btn { min-width: 44px; min-height: 44px; }
+  .training .pick-card button.minus::before { content: ""; position: absolute; inset: -11px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .training *, .training *::before, .training *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+  .training .resource-card:hover,
+  .training .dev-mini-card.playable:hover,
+  .training .picker-card-btn:hover,
+  .training .pick-card:hover { transform: none; }
+}
+.board-keyboard-help { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); clip-path: inset(50%); white-space: nowrap; border: 0; }

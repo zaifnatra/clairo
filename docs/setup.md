@@ -65,6 +65,12 @@ node --check catanbot/web/static/app.js
 node --test tests/frontend.test.cjs
 ```
 
+## Keyboard controls
+
+Tab to a legal board spot, use arrow keys to choose a spot, and press Enter or
+Space to place. Outside menus, Space rolls or ends your turn; R/S/C selects a
+road, settlement, or city. Escape cancels a selection or closes a menu.
+
 ## Model
 
 The bundled main and opening weights come from [jho925/clairo](https://github.com/jho925/clairo).

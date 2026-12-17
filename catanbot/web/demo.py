@@ -50,6 +50,8 @@ class DemoRuntime:
         for _ in range(200):
             if session._engine_over() or session.game.current_player_index == session.human_seat:
                 return
+            if len(session.action_indices) >= MAX_ACTIONS:
+                raise ValueError("this practice game is too long; start a new board")
             action, _ = self.bot.choose(session.game)
             session._apply(action, actor="bot")
         if not session._engine_over() and session.game.current_player_index != session.human_seat:

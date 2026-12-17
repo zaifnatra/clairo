@@ -312,6 +312,8 @@ class GameSession:
 
         if restore_actions is not None:
             for idx in restore_actions:
+                if self.game.winning_color is not None:
+                    raise ValueError("saved game contains moves after the game ended")
                 actions = list(self.game.playable_actions)
                 if not 0 <= idx < len(actions):
                     raise ValueError("saved game could not be replayed cleanly")
@@ -327,6 +329,8 @@ class GameSession:
                 self.action_indices.append(int(idx))
                 self.revision += 1
             self.events = list(restore_events or [])
+            if restore_resigned and self.game.winning_color is not None:
+                raise ValueError("saved resignation does not match the completed game")
             self.resigned = bool(restore_resigned)
             if self.resigned:
                 self.revision += 1

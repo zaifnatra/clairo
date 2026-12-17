@@ -3,11 +3,18 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="description" content="Learn Catan by playing. Practice against Clairo, explore AI move suggestions, and review your decisions. Free, untimed 1v1 practice.">
-<meta property="og:title" content="Clairo — Learn Catan by playing">
-<meta property="og:description" content="An interactive Catan coach with AI move suggestions and decision reviews. Try the free practice room.">
+<meta name="description" content="Practice Catan against Clairo's AI. Get hints, review your moves, and restart any board. Free 1v1 practice, no sign-up.">
+<meta property="og:title" content="Clairo Catan Trainer">
+<meta property="og:description" content="Practice against AI, get hints, and review your moves. Built on Clairo by jho925.">
 <meta property="og:type" content="website">
-<title>Clairo</title>
+<meta property="og:url" content="https://clairo-trainer.vercel.app/train">
+<meta property="og:image" content="https://clairo-trainer.vercel.app/static/social-preview.jpg">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="720">
+<meta property="og:image:alt" content="The Clairo Catan trainer with a hex board, AI estimate, resource cards, and move controls.">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="https://clairo-trainer.vercel.app/train">
+<title>Clairo Catan Trainer</title>
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/style.css?v=trainer4">
 <link rel="stylesheet" href="/static/tabletop.css?v=8">
@@ -248,7 +255,8 @@
         <span id="evaluationValue" class="evaluation-value">—</span>
         <span class="evaluation-side">You</span>
       </aside>
-      <svg id="board" role="img" aria-label="Game board"></svg>
+      <span id="boardKeyboardHelp" class="board-keyboard-help">Use arrow keys to choose a spot, then Enter or Space to place.</span>
+      <svg id="board" role="group" aria-label="Game board" aria-describedby="boardKeyboardHelp"></svg>
       <div class="toast" id="toast"></div>
     </div>
 
@@ -271,7 +279,7 @@
         <button id="coachReviewTab" type="button" aria-haspopup="dialog" aria-controls="reviewPane">Decisions <span id="reviewCount">0</span></button>
       </div>
       <div id="coachContent" aria-live="polite"></div>
-      <p class="coach-footnote">Model preferences, not win odds.<br>AI &amp; original app by <a href="https://github.com/jho925/clairo" target="_blank" rel="noopener">jho925</a>.</p>
+      <p class="coach-footnote">Hint scores show move preference.<br>AI &amp; original app by <a href="https://github.com/jho925/clairo" target="_blank" rel="noopener">jho925</a>.</p>
     </section>
     <section class="sidebar-section players-section" id="playersPanel"></section>
     <section class="sidebar-section log-section">

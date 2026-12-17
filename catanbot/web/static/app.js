@@ -49,6 +49,7 @@
     winnerId: null,
     lastRevision: -1,
     board: null,
+    boardFocusPending: false,
     timerKind: null,
     timerEndsAt: 0,
     timerTotal: 0,
@@ -894,6 +895,8 @@
     const geo = computeBoard(board);
     state.board = geo;
     const svg = $("#board");
+    const restoreFocus = svg.contains(document.activeElement);
+    const focusedKey = restoreFocus ? boardTargetKey(document.activeElement.closest("[data-kind]")) : "";
     svg.setAttribute("viewBox", `${geo.minX} ${geo.minY} ${geo.width} ${geo.height}`);
     svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
     svg.innerHTML = "";
@@ -1134,7 +1137,8 @@
       group.append(svgElement("circle", { class: "halo-core", cx: round(point.x), cy: round(point.y), r: round(r * .56) }));
       group.append(svgElement("circle", {
         class: "hit hit-node", cx: round(point.x), cy: round(point.y), r: .28,
-        "data-kind": "node", "data-node": node,
+        "data-kind": "node", "data-node": node, role: "button", tabindex: "-1",
+        "aria-label": `${showCities ? "Upgrade settlement" : "Place settlement"} at intersection ${node}`,
       }));
       hitLayer.append(group);
     }
@@ -1154,7 +1158,8 @@
         group.append(svgElement("line", {
           class: "hit hit-edge", x1: round(line.a.x), y1: round(line.a.y),
           x2: round(line.b.x), y2: round(line.b.y),
-          "data-kind": "edge", "data-edge": `${edge[0]}-${edge[1]}`,
+          "data-kind": "edge", "data-edge": `${edge[0]}-${edge[1]}`, role: "button", tabindex: "-1",
+          "aria-label": `Place road between intersections ${edge[0]} and ${edge[1]}`,
         }));
         hitLayer.append(group);
       }
@@ -1185,7 +1190,8 @@
         const selfOnly = touchesHuman && !canSteal;
         const group = svgElement("g", {
           class: `hit robber-target${canSteal ? " steal" : selfOnly ? " self-block" : ""}`,
-          "data-kind": "hex",
+          "data-kind": "hex", role: "button", tabindex: "-1",
+          "aria-label": `Move robber to ${entry.tile.number || "desert"} ${entry.tile.resource || ""} at ${target.coordinate.join(", ")}`,
           "data-key": key,
           "data-index": target.victimIndex ?? target.noVictimIndex,
         });
@@ -1217,6 +1223,7 @@
 
     svg.append(coastLayer, portLayer, tileLayer, numberLayer, roadLayer, buildingLayer, robberLayer, hitLayer);
     renderCoachHighlight(svg, geo);
+    syncBoardTargetFocus(svg, focusedKey, restoreFocus);
   }
 
   // ---------------------------------------------------------------- practice coach
@@ -1243,7 +1250,8 @@
   }
 
   function reviewMoveLabel(move) {
-    if (move.type === "MOVE_ROBBER" && state.board) {
+    if (!move || typeof move.label !== "string") return "Move unavailable";
+    if (move.type === "MOVE_ROBBER" && state.board && Array.isArray(move.value?.coordinate)) {
       const tile = state.board.tiles.find(t => coordKey(t.tile.coord) === coordKey(move.value.coordinate));
       if (tile) {
         const rows = [...new Set(state.board.tiles.map(t => t.center.y))].sort((a, b) => a - b);
@@ -1259,7 +1267,8 @@
   }
 
   function reviewFact(move) {
-    return (move.fact || "").split(". ")[0].replace(/\.$/, "") + ".";
+    const fact = typeof move?.fact === "string" ? move.fact.trim() : "";
+    return fact ? fact.split(". ")[0].replace(/\.$/, "") + "." : "";
   }
 
   function openDecisionReview() {
@@ -1606,6 +1615,7 @@
   function renderControls() {
     const snap = state.snap;
     if (!snap) return;
+    if (state.boardFocusPending) queueMicrotask(restoreBoardControlFocus);
     syncSidebarResign();
     renderTurnPill();
     const turn = snap.turn;
@@ -1619,8 +1629,8 @@
         panel.innerHTML = `<button class="col-cta" id="panelNextLegBtn">Play Game 2 (Flipped)</button>`;
         $("#panelNextLegBtn").onclick = () => playNextLeg({ game: snap.id });
       } else {
-        panel.innerHTML = `<button class="col-cta" id="panelNewMatchBtn">New game</button>`;
-        $("#panelNewMatchBtn").onclick = startMatch;
+        panel.innerHTML = `<button class="col-cta" id="panelNewMatchBtn">${TRAINING ? "Play again" : "New game"}</button>`;
+        $("#panelNewMatchBtn").onclick = TRAINING ? requestNewMatch : startMatch;
       }
       return;
     }
@@ -1799,6 +1809,77 @@
   }
 
   // ---------------------------------------------------------------- interaction
+
+  function boardTargetKey(target) {
+    if (!target) return "";
+    return `${target.dataset.kind}:${target.dataset.node ?? target.dataset.edge ?? target.dataset.key}`;
+  }
+
+  function focusBoardTarget(target, targets) {
+    for (const item of targets) item.setAttribute("tabindex", item === target ? "0" : "-1");
+    target?.focus({ preventScroll: true });
+  }
+
+  function syncBoardTargetFocus(svg, key, restoreFocus) {
+    const targets = [...svg.querySelectorAll("[data-kind]")];
+    const selected = targets.find(target => boardTargetKey(target) === key) || targets[0];
+    for (const target of targets) target.setAttribute("tabindex", target === selected ? "0" : "-1");
+    if (restoreFocus && selected) {
+      state.boardFocusPending = false;
+      selected.focus({ preventScroll: true });
+    } else if (restoreFocus) {
+      state.boardFocusPending = true;
+    }
+  }
+
+  function restoreBoardControlFocus() {
+    if (!state.boardFocusPending || state.busy || state.starting || $("#resetPane").open || $("#reviewPane").open) return;
+    const active = document.activeElement;
+    if (active && active !== document.body && !$("#board").contains(active)) {
+      state.boardFocusPending = false;
+      return;
+    }
+    const control = $("#controlsPanel").querySelector("button:not([disabled])");
+    if (control) {
+      state.boardFocusPending = false;
+      control.focus({ preventScroll: true });
+    }
+  }
+
+  function onBoardKeydown(event) {
+    const target = event.target.closest("[data-kind]");
+    if (!target || event.altKey || event.ctrlKey || event.metaKey) return;
+    const activate = event.key === "Enter" || event.key === " ";
+    const navigate = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key);
+    if (!activate && !navigate) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (state.busy || state.starting || !state.snap?.turn.humanTurn || state.snap.turn.over) return;
+    if (activate) {
+      if (!event.repeat) onBoardClick(event);
+      return;
+    }
+    const targets = [...$("#board").querySelectorAll("[data-kind]")];
+    let next = target;
+    if (event.key === "Home") next = targets[0];
+    else if (event.key === "End") next = targets.at(-1);
+    else {
+      const current = target.getBoundingClientRect();
+      const horizontal = event.key === "ArrowLeft" || event.key === "ArrowRight";
+      const direction = event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 1;
+      let best = Infinity;
+      for (const candidate of targets) {
+        const rect = candidate.getBoundingClientRect();
+        const dx = rect.x + rect.width / 2 - current.x - current.width / 2;
+        const dy = rect.y + rect.height / 2 - current.y - current.height / 2;
+        const along = horizontal ? dx : dy, across = horizontal ? dy : dx;
+        if (along * direction < 1) continue;
+        const score = Math.hypot(dx, dy) + Math.abs(across) * 2;
+        if (score < best) { best = score; next = candidate; }
+      }
+    }
+    focusBoardTarget(next, targets);
+  }
 
   function onBoardClick(event) {
     if (state.busy || state.starting || $("#resetPane").open || $("#reviewPane").open) return;
@@ -2446,7 +2527,7 @@
         ? "Both sides of this board are complete."
         : "";
       nextLegBtn.classList.add("hidden");
-      rematchBtn.textContent = "New game";
+      rematchBtn.textContent = TRAINING ? "Play again" : "New game";
       rematchBtn.classList.remove("hidden");
     }
 
@@ -2505,7 +2586,7 @@
         if (state.user) await startMatch();
       });
     }
-    $("#rematchBtn").onclick = startMatch;
+    $("#rematchBtn").onclick = TRAINING ? requestNewMatch : startMatch;
     $("#nextLegBtn").onclick = () => {
       const game = state.snap ? state.snap.id : null;
       const matchId = (state.snap && state.snap.match && state.snap.match.id)
@@ -2515,6 +2596,7 @@
     };
     $("#winnerStatsBtn").onclick = openStatsModal;
     $("#board").addEventListener("click", onBoardClick);
+    $("#board").addEventListener("keydown", onBoardKeydown);
     if ($("#sidebarResignBtn")) $("#sidebarResignBtn").onclick = resignGame;
     if ($("#costsBtn") && $("#costsPopover")) {
       $("#costsBtn").onclick = () => $("#costsPopover").classList.toggle("hidden");
@@ -2544,6 +2626,11 @@
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       const tag = (event.target && event.target.tagName) || "";
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if ((event.key === " " || event.key === "Enter") && event.target.closest("button, a, summary, [role='button']")) return;
+      if (event.repeat && [" ", "r", "s", "c", "t", "d", "k"].includes(event.key.toLowerCase())) {
+        event.preventDefault();
+        return;
+      }
       if (event.key === "Escape") {
         let handled = false;
         for (const id of ["tradeModal", "pickerModal", "statsModal"]) {
@@ -2595,7 +2682,7 @@
     await loadConfig();
     if (TRAINING) {
       document.body.classList.add("training");
-      document.title = "Clairo · Practice room";
+      document.title = "Clairo Catan Trainer";
       $("#coachPanel").classList.remove("hidden");
       $("#practiceReviewBtn").classList.remove("hidden");
       $("#accountBtn").classList.add("hidden");

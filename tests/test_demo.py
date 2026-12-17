@@ -81,6 +81,41 @@ class DemoTests(unittest.TestCase):
         self.assertEqual(game['board'], restored['board'])
         self.assertEqual(game['evaluation'], restored['evaluation'])
         self.assertEqual(game['evaluation']['human'], float(game['turn']['humanWon']))
+        # The native engine still offers actions after a winning move. A replay
+        # must stop at that first result rather than let END_TURN revive a game.
+        with self.assertRaisesRegex(ValueError, 'after the game ended'):
+            runtime.call('/api/state', {'resume':dict(game['resume'],
+                                                     actions=game['resume']['actions']+[0])})
+        with self.assertRaisesRegex(ValueError, 'game is over'):
+            runtime.call('/api/action', dict(resume=game['resume'], revision=game['revision'], index=0))
+        with self.assertRaisesRegex(ValueError, 'resignation does not match'):
+            runtime.call('/api/state', {'resume':dict(game['resume'], resigned=True)})
+        # Failed requests release the runtime lock and never change the source save.
+        after_rejection = runtime.call('/api/state', {'resume':game['resume']})
+        self.assertEqual(after_rejection['resume'], game['resume'])
+        self.assertEqual(after_rejection['turn'], game['turn'])
+        after_resign = runtime.call('/api/resign', {'resume':game['resume']})
+        self.assertEqual(after_resign['resume'], game['resume'])
+        self.assertEqual(after_resign['evaluation'], game['evaluation'])
+
+    def test_restore_never_returns_an_oversized_save(self):
+        from unittest.mock import patch
+        runtime = self.runtime()
+        game = runtime.call('/api/new', {'training':True, 'seed':42})
+        for _ in range(2):
+            hint = runtime.call('/api/coach', {'resume':game['resume'], 'revision':game['revision']})
+            game = runtime.call('/api/action', dict(resume=game['resume'], revision=game['revision'],
+                                                    index=hint['choices'][0]['index']))
+        # Keep the first human settlement and road, before the AI's setup reply.
+        # This is legal engine history, but settling it would exceed the save cap.
+        record = dict(game['resume'], actions=game['resume']['actions'][:2])
+        original = copy.deepcopy(record)
+        with patch('catanbot.web.demo.MAX_ACTIONS', 2):
+            with self.assertRaisesRegex(ValueError, 'too long'):
+                runtime.call('/api/state', {'resume':record})
+            self.assertEqual(record, original)
+            restarted = runtime.call('/api/new', {'training':True, 'seed':42})
+            self.assertEqual(restarted['resume']['actions'], [])
 
     def test_estimation_failure_does_not_fail_the_game(self):
         from unittest.mock import patch
