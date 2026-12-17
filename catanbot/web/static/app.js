@@ -49,6 +49,7 @@
     winnerId: null,
     lastRevision: -1,
     board: null,
+    showIntersectionIds: false,
     boardFocusPending: false,
     timerKind: null,
     timerEndsAt: 0,
@@ -1369,7 +1370,30 @@
 
     svg.append(coastLayer, portLayer, tileLayer, numberLayer, roadLayer, buildingLayer, robberLayer, hitLayer);
     renderCoachHighlight(svg, geo);
+    renderIntersectionIds(svg, geo);
     syncBoardTargetFocus(svg, focusedKey, restoreFocus);
+  }
+
+  function renderIntersectionIds(svg, geo) {
+    if (!state.showIntersectionIds) return;
+    const layer = svgElement("g", { class: "intersection-ids", "pointer-events": "none", "aria-hidden": "true" });
+    for (const [id, point] of geo.nodes) {
+      const label = svgElement("g", { class: "intersection-id", "data-intersection-id": id,
+        transform: `translate(${round(point.x)} ${round(point.y - .35)})` });
+      label.append(svgElement("rect", { x: -.29, y: -.15, width: .58, height: .30, rx: .05 }));
+      const text = svgElement("text", { x: 0, y: .065, "text-anchor": "middle" });
+      text.textContent = `#${id}`;
+      label.append(text);
+      layer.append(label);
+    }
+    svg.append(layer);
+  }
+
+  function setIntersectionIds(show) {
+    state.showIntersectionIds = Boolean(show);
+    $("#intersectionIdsBtn").setAttribute("aria-pressed", String(state.showIntersectionIds));
+    $("#intersectionIdsHelp").classList.toggle("hidden", !state.showIntersectionIds);
+    renderBoard();
   }
 
   // ---------------------------------------------------------------- practice coach
@@ -1402,6 +1426,12 @@
 
   function reviewMoveLabel(move) {
     if (!move || typeof move.label !== "string") return "Move unavailable";
+    if (["BUILD_SETTLEMENT", "BUILD_CITY"].includes(move.type) && Number.isInteger(move.value)) {
+      return `${move.type === "BUILD_CITY" ? "City" : "Settlement"} at #${move.value}`;
+    }
+    if (move.type === "BUILD_ROAD" && Array.isArray(move.value) && move.value.length === 2) {
+      return `Road between #${move.value[0]} and #${move.value[1]}`;
+    }
     if (move.type === "MOVE_ROBBER" && state.board && Array.isArray(move.value?.coordinate)) {
       const tile = state.board.tiles.find(t => coordKey(t.tile.coord) === coordKey(move.value.coordinate));
       if (tile) {
@@ -1491,7 +1521,7 @@
     } else {
       html += `<div class="coach-ideas"><div class="coach-ideas-heading">${state.coach.forced ? "Only one legal action" : "Clairo's top ideas"}<span>Click to highlight</span></div>${state.coach.choices.slice(0, 3).map((a, i) => `
         <button class="coach-choice ${state.coachHighlight?.index === a.index ? "selected" : ""}" data-coach-choice="${i}">
-          <span class="coach-rank">${i + 1}</span><span><b>${escapeHtml(a.label.replace("Placed settlement at intersection ", "Settlement · ").replace("Built road on edge ", "Road · ").replace("Move robber to ", "Robber · "))}</b><small>Preference ${(a.preference * 100).toFixed(1)}%</small></span>
+          <span class="coach-rank">${i + 1}</span><span><b>${escapeHtml(reviewMoveLabel(a))}</b><small>Preference ${(a.preference * 100).toFixed(1)}%</small></span>
         </button>`).join("")}<details class="coach-details"><summary>Position details</summary><p class="coach-fact">${escapeHtml((state.coachHighlight || state.coach.choices[0]).fact)}</p></details></div>`;
     }
     content.innerHTML = html;
@@ -2878,6 +2908,8 @@
   // ---------------------------------------------------------------- boot
 
   function bind() {
+    $("#intersectionIdsBtn").onclick = () => setIntersectionIds(!state.showIntersectionIds);
+    $("#reviewShowIds").onclick = () => { $("#reviewPane").close(); setIntersectionIds(true); $("#intersectionIdsBtn").focus(); };
     $("#coachReviewTab").onclick = openDecisionReview;
     $("#practiceReviewBtn").onclick = () => { const opener = document.activeElement; closeAllModals(); openDecisionReview(opener); };
     $("#reviewClose").onclick = () => $("#reviewPane").close();

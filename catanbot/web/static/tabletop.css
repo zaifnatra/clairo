@@ -1,4 +1,16 @@
 /* A restrained tabletop finish, layered over the shared game layout. */
+.intersection-ids, .intersection-id { pointer-events: none; }
+.intersection-id rect { fill: #153e59; stroke: #f5eedb; stroke-width: .018; }
+.intersection-id text { fill: #fff9e9; font-family: Arial, sans-serif; font-size: .205px; font-weight: 700; }
+.intersection-ids-help { position: absolute; left: 46px; bottom: 5px; max-width: calc(100% - 62px); margin: 0; padding: 6px 9px; background: #153e59; border: 1px solid #a6b7b8; border-radius: 3px; color: #fff9e9; font-size: 11px; line-height: 1.4; pointer-events: none; }
+.training #intersectionIdsBtn[aria-pressed="true"] { background: #eee4b7; border-color: #eee4b7; color: #233d43; }
+#reviewShowIds { margin-left: 6px; padding: 4px 0; border: 0; background: transparent; color: #24536b; font: inherit; text-decoration: underline; text-underline-offset: 3px; }
+#intersectionIdsBtn:focus-visible, #reviewShowIds:focus-visible { outline: 2px solid #c6a14b; outline-offset: 3px; }
+@media (max-width: 700px) {
+  .intersection-ids-help { left: 10px; max-width: calc(100% - 20px); font-size: 10px; }
+  .training .board-stage:has(.intersection-ids-help:not(.hidden)) #board { height: calc(100% - 30px); }
+  .intersection-id text { font-size: .235px; }
+}
 .training {
   --font: "Helvetica Neue", "Segoe UI", Arial, sans-serif;
   --ink: #29312d;

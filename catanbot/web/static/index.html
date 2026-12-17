@@ -17,7 +17,7 @@
 <title>Clairo Catan Trainer</title>
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/style.css?v=trainer4">
-<link rel="stylesheet" href="/static/tabletop.css?v=8">
+<link rel="stylesheet" href="/static/tabletop.css?v=9">
 </head>
 <body>
 <svg class="defs" aria-hidden="true">
@@ -221,6 +221,7 @@
       </div>
 
       <div class="top-actions">
+        <button class="hud-btn" id="intersectionIdsBtn" type="button" aria-pressed="false" aria-controls="board" aria-describedby="intersectionIdsHelp">Intersection IDs</button>
         <select class="hud-btn hud-select" id="presetSelect" aria-label="Bot search mode" title="Choose bot search engine">
           <option value="0">V5.3 Champion</option>
         </select>
@@ -257,6 +258,7 @@
       </aside>
       <span id="boardKeyboardHelp" class="board-keyboard-help">Use arrow keys to choose a spot, then Enter or Space to place.</span>
       <svg id="board" role="group" aria-label="Game board" aria-describedby="boardKeyboardHelp"></svg>
+      <p id="intersectionIdsHelp" class="intersection-ids-help hidden">Corner IDs are trainer labels. Hex numbers are dice rolls.</p>
       <div class="toast" id="toast" role="status" aria-live="polite" aria-atomic="true"></div>
     </div>
 
@@ -311,7 +313,7 @@
     <div><h2 id="reviewTitle">Decisions</h2><p id="reviewSummary"></p></div>
     <div class="review-actions"><button id="reviewDownload" type="button">Download</button><button id="reviewClose" type="button" autofocus>Close</button></div>
   </header>
-  <p id="reviewHelp">Expand a move to compare it with Clairo.</p>
+  <p id="reviewHelp">Expand a move to compare it with Clairo. # IDs refer to board corners. <button type="button" id="reviewShowIds">Show IDs on board</button></p>
   <div id="reviewList" class="review-list"></div>
   <footer class="review-footer">Model preferences, not accuracy scores. Forced moves are omitted.</footer>
 </dialog>
@@ -400,6 +402,6 @@
   </div>
 </div>
 
-<script src="/static/app.js?v=trainer8"></script>
+<script src="/static/app.js?v=trainer9"></script>
 </body>
 </html>
