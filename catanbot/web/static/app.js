@@ -505,6 +505,9 @@
       state.starting = false;
       // Snapshots render while starting is true; refresh their interactive state.
       refreshInteractivePanels();
+      if (fromReset && state.startupError && $("#resetPane").open) {
+        $(Number.isInteger(options.seed) ? "#restartBoardBtn" : "#freshBoardBtn").focus();
+      }
     }
   }
 

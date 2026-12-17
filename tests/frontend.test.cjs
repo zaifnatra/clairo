@@ -110,6 +110,7 @@ test('failed reset preserves the current game and enables a successful retry', a
   assert.equal(f.node('#resetPane').open, true);
   assert.equal(f.node('#freshBoardBtn').disabled, false);
   assert.match(f.node('#resetError').textContent, /Offline/);
+  assert.equal(f.document.activeElement, f.node('#restartBoardBtn'));
   fail = false;
   assert.equal(await f.startMatch({ fromReset: true, seed: 123 }), true);
   assert.equal(f.calls[1].body.seed, 123);

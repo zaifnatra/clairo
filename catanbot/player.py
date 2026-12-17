@@ -99,6 +99,13 @@ class Bot:
         ) if opening else None)
         self.buf = _Buffers(self.spaces.size, self.version)
 
+    def _beyond_training_cap(self, game, fast) -> list[int] | None:
+        """Keep live games playable beyond FastGame's 400-turn training cap."""
+        if (game.winning_color is None and fast.over and fast.winner < 0
+                and fast.num_turns >= 400 and not fast.chance_pending):
+            return [self.spaces.space.index(a, game) for a in game.playable_actions]
+        return None
+
     @torch.no_grad()
     def policy_scores(self, game) -> list[float]:
         """Policy weights in playable-action order, without advancing search RNG.
@@ -111,6 +118,10 @@ class Bot:
         b.ensure(1)
         fast.encode(fast.current_player_index, b.tiles[0], b.nodes[0], b.edges[0],
                     b.players[0], b.glob[0], b.mask[0], self.version)
+        capped_legal = self._beyond_training_cap(game, fast)
+        if capped_legal is not None:
+            b.mask[0].fill(0)
+            b.mask[0, capped_legal] = 1
         x = {k: torch.as_tensor(getattr(b, k)[:1], device=self.device)
              for k in ("tiles", "nodes", "edges", "players", "glob")}
         net = self.opening_net if game.is_initial_build_phase and self.opening_net is not None else self.actor
@@ -148,12 +159,15 @@ class Bot:
         return min(1.0, max(0.0, estimate))
 
     @torch.no_grad()
-    def _network(self, fast, net=None) -> tuple[int, float]:
+    def _network(self, fast, net=None, *, legal=None) -> tuple[int, float]:
         """The network's own best move and win estimate."""
         b = self.buf
         b.ensure(1)
         fast.encode(fast.current_player_index, b.tiles[0], b.nodes[0], b.edges[0], b.players[0], b.glob[0], b.mask[0],
                     self.version)
+        if legal is not None:
+            b.mask[0].fill(0)
+            b.mask[0, legal] = 1
         x = {k: torch.as_tensor(getattr(b, k)[:1], device=self.device) for k in ("tiles", "nodes", "edges", "players", "glob")}
         out = (net or self.actor)(**x, mask=torch.as_tensor(b.mask[:1], device=self.device).bool())
         return int(out[0].argmax(-1)), float(torch.sigmoid(out[2])[0])
@@ -162,12 +176,17 @@ class Bot:
         """The move for the seat to move in `game`, and how it was found: (Action, {"how", "win"})."""
         self.seed += 1
         fast = cpp.FastGame(game, self.seed)
+        if game.winning_color is not None:
+            raise ValueError("no legal move: the game is over or waits on chance")
         legal = [int(a) for a in fast.legal_flat()]
+        capped_legal = self._beyond_training_cap(game, fast) if not legal else None
+        if capped_legal is not None:
+            legal = capped_legal
         if not legal:
             raise ValueError("no legal move: the game is over or waits on chance")
         in_setup = fast.phase in (SETTLEMENT, ROAD)
         placer = self.opening_net if (in_setup and self.opening_net is not None) else self.actor
-        actor_move, estimate = self._network(fast, self.actor)
+        actor_move, estimate = self._network(fast, self.actor, legal=capped_legal)
         plain = self._network(fast, placer)[0] if placer is not self.actor else actor_move
         if len(legal) == 1:
             flat, how, win = legal[0], "forced", estimate
@@ -180,7 +199,7 @@ class Bot:
                 self.opener.progress_cb = None
                 self.opener._placed_hint = None
             flat, how, win = int(picks[0]), "opening search", float(values[0])
-        elif in_setup or self.searcher is None:
+        elif capped_legal is not None or in_setup or self.searcher is None:
             flat = plain
             how = "opener" if (in_setup and self.opening_net is not None) else "network"
             win = estimate
