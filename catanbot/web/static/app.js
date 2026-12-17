@@ -1369,7 +1369,8 @@
             <p class="decision-preference">Preference: ${(r.recommended.preference * 100).toFixed(1)}%</p>
             <p>${r.matched ? "You chose the model's top suggestion." : escapeHtml(reviewFact(r.recommended))}</p></section>
         </div>
-      </details>`).join("") : '<p class="review-empty">No decisions yet. Play a move to start your review.</p>';
+      </details>`).join("") : `<p class="review-empty">${state.snap?.turn.over
+        ? "No decisions were recorded." : "No decisions yet. Play a move to start your review."}</p>`;
     $("#reviewPane").showModal();
   }
 
