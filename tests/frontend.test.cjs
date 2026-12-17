@@ -7,8 +7,8 @@ const vm = require('node:vm');
 const app = fs.readFileSync(path.join(__dirname, '../catanbot/web/static/app.js'), 'utf8');
 // Isolate request/state behavior without a browser or production test hooks.
 const hooks = `
-  renderAll = renderTurnPill = renderControls = renderDice = renderHand = renderCoach = () => {};
-  globalThis.trainer = { state, api, sendAction, startMatch, renderDiscard, renderTrade, poll, applySnapshot, savedReviews, savedEvents, onBoardKeydown, syncBoardTargetFocus, bind, reviewMoveLabel, reviewFact };
+  renderAll = renderTurnPill = renderControls = renderDice = renderHand = renderCoach = renderEvaluation = () => {};
+  globalThis.trainer = { state, api, sendAction, startMatch, renderDiscard, renderTrade, poll, applySnapshot, savedReviews, savedEvents, onBoardKeydown, syncBoardTargetFocus, bind, reviewMoveLabel, reviewFact, openLegacyModal, closeLegacyModal, handleModalKeyboard, capturePickerFocus, restorePickerFocus, canDiscardCard, openDiscard, resumeOrStartMatch, playNextLeg, resignGame, refreshInteractivePanels };
 `;
 assert.ok(app.includes('  boot();'), 'the app bootstrap must remain discoverable');
 
@@ -33,25 +33,38 @@ function response(value, status = 200) {
   return { ok: status < 400, status, statusText: 'Error', json: async () => value };
 }
 
-function fixture(transport) {
+function fixture(transport, { realHand = false, realControls = false, legacy = false } = {}) {
   const nodes = new Map(), timers = new Map(), calls = [], listeners = new Map();
   let timerId = 0;
+  const document = { activeElement: null };
   const node = selector => {
     if (!nodes.has(selector)) {
       const classes = new Set();
       nodes.set(selector, {
+        id: selector.startsWith('#') ? selector.slice(1) : '',
         textContent: '', innerHTML: '', disabled: false, hidden: false, open: false,
+        tabIndex: 0, isConnected: true, children: [], attributes: new Map(), events: new Map(),
+        focus() { document.activeElement = this; },
+        contains(element) { return element === this || this.children.some(child => child === element || child.contains(element)); },
+        querySelectorAll() { return this.children; }, querySelector() { return null; },
+        getClientRects() { return this.hidden || this.classList.contains('hidden') ? [] : [{}]; },
+        hasAttribute(name) { return this.attributes.has(name); }, getAttribute(name) { return this.attributes.get(name); },
         classList: { contains: c => classes.has(c), add: c => classes.add(c), remove: c => classes.delete(c),
           toggle: (c, on) => on ? classes.add(c) : classes.delete(c) },
-        addEventListener() {}, setAttribute() {}, showModal() { this.open = true; }, close() { this.open = false; },
+        addEventListener(name, fn) { this.events.set(name, fn); },
+        setAttribute(name, value) { this.attributes.set(name, value); },
+        showModal() { this.open = true; }, close() { this.open = false; this.events.get("close")?.(); },
       });
     }
     return nodes.get(selector);
   };
   const storage = new Map();
   const context = vm.createContext({
-    console, AbortController, location: { pathname: '/train' }, performance: { now: () => 0 },
-    document: { querySelector: node, querySelectorAll: selector => selector === ".modal" ? [node("#winnerModal")] : [], addEventListener: (name, fn) => listeners.set(name, fn) },
+    console, AbortController, location: { pathname: legacy ? '/' : '/train' }, window: { confirm: () => true }, performance: { now: () => 0 },
+    document: Object.assign(document, { querySelector: node,
+      querySelectorAll: selector => selector === ".modal" ? [node("#winnerModal")]
+        : selector === ".modal.open" ? [...nodes.values()].filter(element => element.id.endsWith("Modal") && element.classList.contains("open")) : [],
+      addEventListener: (name, fn) => listeners.set(name, fn) }),
     localStorage: { setItem: (key, value) => storage.set(key, value), getItem: key => storage.get(key) },
     setTimeout: (callback, ms) => { const id = ++timerId; timers.set(id, { callback, ms }); return id; },
     clearTimeout: id => timers.delete(id),
@@ -60,9 +73,14 @@ function fixture(transport) {
       return transport(url, options);
     },
   });
-  vm.runInContext(app.replace('  boot();', hooks), context);
+  let selectedHooks = realHand ? hooks.replace(
+    'renderAll = renderTurnPill = renderControls = renderDice = renderHand = renderCoach = renderEvaluation = () => {};',
+    'renderTurnPill = renderControls = renderDice = renderCoach = renderEvaluation = showLoadingBoard = () => {}; renderAll = () => renderHand();'
+  ) : hooks;
+  if (realControls) selectedHooks = 'const savedRenderControls = renderControls;\n' + selectedHooks + '\nrenderControls = savedRenderControls;';
+  vm.runInContext(app.replace('  boot();', selectedHooks), context);
   context.trainer.state.snap = snapshot();
-  return { ...context.trainer, node, calls, storage, listeners,
+  return { ...context.trainer, node, calls, storage, listeners, document,
     timeout() { for (const timer of timers.values()) if (timer.ms === 45000) timer.callback(); } };
 }
 
@@ -313,4 +331,273 @@ test('incomplete saved robber details and non-text facts do not crash decision l
   assert.equal(f.reviewMoveLabel(null), 'Move unavailable');
   assert.equal(f.reviewFact({ fact: { unexpected: true } }), '');
   assert.equal(f.reviewFact({ fact: '' }), '');
+});
+
+
+test('winner dialog takes focus and traps Tab without background controls', () => {
+  const f = fixture(() => response(snapshot()));
+  const modal = f.node('#winnerModal');
+  const first = f.node('#rematchBtn'), last = f.node('#practiceReviewBtn');
+  modal.children = [first, last];
+  f.node('#newGameBtn').focus();
+  f.openLegacyModal('winnerModal');
+  assert.equal(f.document.activeElement, first);
+  last.focus();
+  const tab = boardEvent(last, 'Tab');
+  assert.equal(f.handleModalKeyboard(tab), true);
+  assert.equal(tab.prevented, true);
+  assert.equal(f.document.activeElement, first);
+  const back = boardEvent(first, 'Tab', { shiftKey: true });
+  f.handleModalKeyboard(back);
+  assert.equal(f.document.activeElement, last);
+  f.closeLegacyModal(modal);
+  assert.equal(f.document.activeElement, f.node('#newGameBtn'));
+});
+
+test('Escape closes a picker from a text field and restores its opener', () => {
+  const f = fixture(() => response(snapshot()));
+  const modal = f.node('#tradeModal'), input = f.node('#tradeInput');
+  modal.children = [input];
+  f.bind();
+  f.node('#tradeBtn').focus();
+  f.openLegacyModal('tradeModal');
+  const event = boardEvent({ tagName: 'INPUT' }, 'Escape');
+  f.listeners.get('keydown')(event);
+  assert.equal(event.prevented, true);
+  assert.equal(modal.classList.contains('open'), false);
+  assert.equal(f.document.activeElement, f.node('#tradeBtn'));
+});
+
+test('reset Cancel after Play again focuses the visible Reset control', () => {
+  const f = fixture(() => response(snapshot()));
+  f.bind();
+  f.state.snap.turn.over = true;
+  const rematch = f.node('#rematchBtn');
+  f.node('#winnerModal').classList.add('open');
+  rematch.focus();
+  rematch.onclick();
+  rematch.hidden = true; // The winning overlay is no longer visible.
+  f.node('#resetCancel').onclick();
+  assert.equal(f.document.activeElement, f.node('#newGameBtn'));
+});
+
+test('rerendered picker preserves a choice or advances to enabled confirmation', () => {
+  const f = fixture(() => response(snapshot()));
+  const container = f.node('#pickerChoices'), original = f.node('#original');
+  original.id = '';
+  original.setAttribute('data-yop-add', 'wood');
+  container.children = [original];
+  original.focus();
+  const selector = f.capturePickerFocus(container);
+  assert.equal(selector, '[data-yop-add="wood"]');
+  const replacement = f.node('#replacement'), confirm = f.node('#yopConfirmBtn');
+  container.children = [replacement, confirm];
+  container.querySelector = value => value === selector ? replacement : value === '#yopConfirmBtn' ? confirm : null;
+  f.restorePickerFocus(container, selector, '#yopConfirmBtn');
+  assert.equal(f.document.activeElement, replacement);
+  replacement.disabled = true;
+  f.restorePickerFocus(container, selector, '#yopConfirmBtn');
+  assert.equal(f.document.activeElement, confirm);
+});
+
+test('discard choices expose keyboard controls and pending choices cannot activate', () => {
+  const f = fixture(() => response(snapshot()));
+  f.state.snap.turn = { humanTurn: true, discarding: true, remainingDiscards: 1 };
+  f.renderDiscard(true);
+  assert.match(f.node('#discardCards').innerHTML, /<button type="button" class="discard-card-add" data-discard-card="wood"/);
+  const card = f.node('#woodCard');
+  card.setAttribute('aria-disabled', 'false');
+  assert.equal(f.canDiscardCard(card), true);
+  f.state.busy = true;
+  assert.equal(f.canDiscardCard(card), false);
+  f.state.busy = false;
+  card.setAttribute('aria-disabled', 'true');
+  assert.equal(f.canDiscardCard(card), false);
+});
+
+
+test('opening Record from a winner replaces the older overlay', () => {
+  const f = fixture(() => response(snapshot()));
+  f.openLegacyModal('winnerModal');
+  f.openLegacyModal('statsModal');
+  assert.equal(f.node('#winnerModal').classList.contains('open'), false);
+  assert.equal(f.node('#statsModal').classList.contains('open'), true);
+});
+
+
+test('reset failure and successful midgame start restore real hand interactions', async () => {
+  const playableGame = () => snapshot({
+    actions: [{ index: 3, type: 'PLAY_YEAR_OF_PLENTY', value: ['wood', 'wood'] }],
+    players: [{ isBot: false, color: 'red', resources: [8, 0, 0, 0, 0], devCards: [0, 2, 0, 0, 0] }, { isBot: true }],
+    trades: [{ give: 'wood', count: 4, get: [{ resource: 'sheep', index: 4 }] }],
+  });
+  for (const fails of [true, false]) {
+    const reply = deferred();
+    const f = fixture(() => reply.promise, { realHand: true });
+    f.state.snap = playableGame();
+    f.node('#resetPane').showModal();
+    const reset = f.startMatch({ fromReset: true, seed: 123 });
+    assert.equal(f.state.starting, true);
+    if (fails) reply.reject(new Error('Offline'));
+    else reply.resolve(response({ ...playableGame(), id: 'new-game' }));
+    assert.equal(await reset, !fails);
+    assert.equal(f.state.starting, false);
+    const hand = f.node('#handPanel').innerHTML;
+    assert.match(hand, /data-hand-dev="PLAY_YEAR_OF_PLENTY"/);
+    assert.match(hand, /<span class="dev-mini-count">2<\/span>/);
+    assert.match(hand, /data-hand-trade="wood"/);
+    assert.match(hand, /<span class="rc-count">8<\/span>/);
+    assert.doesNotMatch(hand, /class="dev-mini-card"\s+disabled/);
+    assert.equal(f.node('#resetPane').open, fails);
+  }
+});
+
+
+test('legacy resume and next leg clear loading before restoring playable hand choices', async () => {
+  const game = () => snapshot({
+    actions: [{ index: 3, type: 'PLAY_MONOPOLY', value: 'wood' }],
+    players: [{ isBot: false, color: 'red', resources: [4, 0, 0, 0, 0], devCards: [0, 0, 1, 0, 0] }, { isBot: true }],
+    trades: [{ give: 'wood', count: 4, get: [{ resource: 'sheep', index: 4 }] }],
+  });
+  for (const route of ['resume', 'next-leg']) {
+    for (const fails of [false, true]) {
+      const f = fixture(url => {
+        if (fails && url !== '/api/new') throw new Error('Offline');
+        return response(url === '/api/active' ? { game: { ...game(), id: 'resumed-game' } } : { ...game(), id: 'next-game' });
+      }, { realHand: true, legacy: true });
+      f.state.user = { username: 'player' };
+      f.state.snap = game();
+      if (route === 'resume') await f.resumeOrStartMatch();
+      else await f.playNextLeg({ game: 'old-game' });
+      assert.equal(f.state.starting, false);
+      assert.equal(f.state.busy, false);
+      assert.match(f.node('#handPanel').innerHTML, /data-hand-dev="PLAY_MONOPOLY"/);
+      assert.match(f.node('#handPanel').innerHTML, /data-hand-trade="wood"/);
+      assert.equal(f.node('#newGameBtn').disabled, false);
+      if (route === 'next-leg') assert.equal(f.node('#nextLegBtn').disabled, false);
+    }
+  }
+});
+
+test('failed resignation restores the preserved hand after its busy state clears', async () => {
+  const f = fixture(() => { throw new Error('Offline'); }, { realHand: true });
+  f.state.snap.players[0].devCards = [1, 0, 0, 0, 0];
+  f.state.snap.actions = [{ index: 3, type: 'PLAY_KNIGHT_CARD' }];
+  const original = f.state.snap;
+  await f.resignGame();
+  assert.equal(f.state.busy, false);
+  assert.equal(f.state.snap, original);
+  assert.match(f.node('#handPanel').innerHTML, /data-hand-dev="PLAY_KNIGHT_CARD"/);
+  assert.equal(f.node('#newGameBtn').disabled, false);
+});
+
+
+test('discard can be dismissed and reopened from the dock without losing selection', () => {
+  const f = fixture(() => response(snapshot()), { realHand: true, realControls: true });
+  f.bind();
+  f.state.snap.turn = { humanTurn: true, discarding: true, remainingDiscards: 2 };
+  f.state.discardNeed = 2;
+  f.state.discardSelected = { wood: 1 };
+  const modal = f.node('#discardModal'), choice = f.node('#discardChoice');
+  modal.children = [choice];
+  f.refreshInteractivePanels();
+  assert.match(f.node('#controlsPanel').innerHTML, /id="openDiscard"/);
+  f.openDiscard();
+  assert.equal(f.document.activeElement, choice);
+  const event = boardEvent(choice, 'Escape');
+  f.listeners.get('keydown')(event);
+  assert.equal(event.prevented, true);
+  assert.equal(modal.classList.contains('open'), false);
+  f.node('#openDiscard').focus();
+  f.node('#openDiscard').onclick();
+  assert.equal(modal.classList.contains('open'), true);
+  assert.equal(f.state.discardSelected.wood, 1);
+  assert.equal(f.document.activeElement, choice);
+  assert.match(f.node('#discardCount').textContent, /1 \/ 2 selected/);
+});
+
+
+test('a dev action redraw restores keyboard focus to an enabled dock control', async () => {
+  const reply = deferred();
+  const f = fixture(() => reply.promise);
+  const hand = f.node('#handPanel'), card = f.node('#devCard'), end = f.node('#endTurn');
+  card.id = '';
+  card.setAttribute('data-hand-dev', 'PLAY_KNIGHT_CARD');
+  hand.children = [card];
+  f.node('#controlsPanel').children = [end];
+  f.state.snap.actions = [{ index: 3, type: 'PLAY_KNIGHT_CARD' }];
+  card.focus();
+  const pending = f.sendAction(3);
+  card.isConnected = false;
+  hand.children = [];
+  reply.resolve(response(snapshot({ revision: 2 })));
+  await pending;
+  assert.equal(f.document.activeElement, end);
+});
+
+
+test('trade opened with body focus closes onto a visible dock button', () => {
+  const f = fixture(() => response(snapshot()));
+  f.document.body = f.node('#body');
+  f.document.body.focus();
+  const modal = f.node('#tradeModal'), close = f.node('#tradeClose');
+  modal.children = [close];
+  f.openLegacyModal('tradeModal');
+  f.closeLegacyModal(modal);
+  assert.equal(f.document.activeElement, f.node('#tradeBtn'));
+});
+
+
+test('completing discard additions focuses Confirm while edits preserve minus focus', () => {
+  const f = fixture(() => response(snapshot()));
+  f.state.snap.turn = { humanTurn: true, discarding: true, remainingDiscards: 6 };
+  f.state.discardNeed = 6;
+  f.state.discardSelected = { wood: 3, brick: 3 };
+  const modal = f.node('#discardModal'), cards = f.node('#discardCards');
+  modal.classList.add('open');
+  const add = f.node('#woodAdd');
+  add.id = '';
+  add.setAttribute('data-discard-card', 'wood');
+  cards.children = [add];
+  add.focus();
+  f.renderDiscard();
+  assert.equal(f.node('#discardBtn').disabled, false);
+  assert.equal(f.document.activeElement, f.node('#discardBtn'));
+  const minus = f.node('#woodMinus');
+  minus.id = '';
+  minus.setAttribute('data-minus', 'wood');
+  cards.children = [minus];
+  cards.querySelector = () => minus;
+  f.state.discardSelected.wood = 2;
+  minus.focus();
+  f.renderDiscard();
+  assert.equal(f.node('#discardBtn').disabled, true);
+  assert.equal(f.document.activeElement, minus);
+});
+
+
+test('Knight and Road Building return keyboard focus to the active board target', async () => {
+  for (const [type, phase] of [['PLAY_KNIGHT_CARD', 'movingRobber'], ['PLAY_ROAD_BUILDING', 'roadBuilding']]) {
+    const reply = deferred();
+    const f = fixture(() => reply.promise);
+    const card = f.node('#devCard');
+    card.id = '';
+    card.setAttribute('data-hand-dev', type);
+    f.node('#handPanel').children = [card];
+    f.node('#controlsPanel').children = [f.node('#roadButton')];
+    const first = f.node('#boardFirst'), roving = f.node('#boardRoving');
+    first.tabIndex = -1;
+    roving.tabIndex = 0;
+    f.node('#board').querySelectorAll = () => [first, roving];
+    f.state.snap.actions = [{ index: 3, type }];
+    card.focus();
+    const pending = f.sendAction(3);
+    card.isConnected = false;
+    reply.resolve(response(snapshot({ revision: 2, turn: { humanTurn: true, over: false, [phase]: true } })));
+    await pending;
+    assert.equal(f.document.activeElement, roving);
+    assert.equal(roving.getAttribute('tabindex'), '0');
+    assert.equal(first.getAttribute('tabindex'), '-1');
+    assert.equal(f.state.boardFocusPending, false);
+  }
 });

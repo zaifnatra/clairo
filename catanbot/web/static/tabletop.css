@@ -415,3 +415,10 @@
   .training .pick-card:hover { transform: none; }
 }
 .board-keyboard-help { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); clip-path: inset(50%); white-space: nowrap; border: 0; }
+
+/* The native discard button fills the card; remove remains a separate control. */
+.training .pick-card:has(.discard-card-add) { padding: 0; }
+.training .discard-card-add { width: 100%; min-height: 90px; display: grid; place-items: center; gap: 2px; padding: 14px 6px 8px; border: 0; border-radius: inherit; background: transparent; color: inherit; font: inherit; }
+.training .discard-card-add:focus-visible { outline: 2px solid #243d35; outline-offset: -4px; }
+.training .discard-card-add:disabled { cursor: not-allowed; }
+.training .pick-card:has(.discard-card-add) button.minus { z-index: 1; }

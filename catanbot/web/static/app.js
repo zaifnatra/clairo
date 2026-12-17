@@ -112,12 +112,25 @@
 
   function gameId() { return state.snap && state.snap.id; }
 
+  function refreshInteractivePanels() {
+    syncResetControls();
+    if (!state.snap) return;
+    renderControls();
+    renderHand();
+    renderDice();
+    renderTurnPill();
+    renderEvaluation();
+    renderCoach();
+  }
+
   async function sendAction(index, clearMode = true, expectedType = null) {
     if (state.busy || state.starting || !state.snap || !state.snap.turn.humanTurn || state.snap.turn.over) return;
     const rev = state.snap.revision;
     const matched = (state.snap.actions || []).find((a) => a.index === index);
     if (!matched) return;
     const expType = expectedType || matched.type;
+    const focusContainer = [$("#handPanel"), $("#controlsPanel")].find(panel => panel.contains(document.activeElement));
+    const actionFocus = focusContainer && capturePickerFocus(focusContainer);
     state.busy = true;
     renderTurnPill();
     renderControls();
@@ -134,11 +147,23 @@
       toast(error.message, true);
     } finally {
       state.busy = false;
-      renderTurnPill();
-      renderControls();
-      renderDice();
-      renderHand();
-      renderCoach();
+      refreshInteractivePanels();
+      if (actionFocus && (!document.activeElement || document.activeElement === document.body || document.activeElement.isConnected === false)) {
+        const turn = state.snap?.turn;
+        const placement = ["PLAY_KNIGHT_CARD", "PLAY_ROAD_BUILDING"].includes(expType)
+          && turn?.humanTurn && !turn.over && (turn.movingRobber || turn.roadBuilding);
+        const targets = placement ? [...$("#board").querySelectorAll("[data-kind]")] : [];
+        if (targets.length) {
+          state.boardFocusPending = false;
+          focusBoardTarget(targets.find(target => target.tabIndex === 0) || targets[0], targets);
+        } else {
+          restorePickerFocus(focusContainer, actionFocus);
+          if (!document.activeElement || document.activeElement === document.body || document.activeElement.isConnected === false) {
+            const next = modalFocusTargets($("#controlsPanel"))[0] || $("#newGameBtn");
+            if (usableFocusTarget(next)) next.focus();
+          }
+        }
+      }
     }
   }
 
@@ -159,8 +184,7 @@
       toast(error.message, true);
     } finally {
       state.busy = false;
-      renderTurnPill();
-      renderControls();
+      refreshInteractivePanels();
     }
   }
 
@@ -210,7 +234,7 @@
   function openAuthModal(mode = "login") {
     setAuthMode(mode);
     $("#authError").textContent = "";
-    $("#authModal").classList.add("open");
+    openLegacyModal("authModal");
     setTimeout(() => $("#authUsername").focus(), 40);
   }
 
@@ -229,7 +253,7 @@
       state.user = data.user;
       state.stats = data.stats;
       $("#authPassword").value = "";
-      $("#authModal").classList.remove("open");
+      closeLegacyModal($("#authModal"));
       renderAccountUI();
       await resumeOrStartMatch();
     } catch (error) {
@@ -260,7 +284,7 @@
     if (!state.user) return openAuthModal("login");
     await refreshMe();
     renderStatsModal();
-    $("#statsModal").classList.add("open");
+    openLegacyModal("statsModal");
   }
 
   function renderStatsModal() {
@@ -425,6 +449,7 @@
       // Fall through to starting a new match if restore fails.
     } finally {
       state.starting = false;
+      refreshInteractivePanels();
     }
     await startMatch();
   }
@@ -478,8 +503,8 @@
       return false;
     } finally {
       state.starting = false;
-      syncResetControls();
-      renderCoach();
+      // Snapshots render while starting is true; refresh their interactive state.
+      refreshInteractivePanels();
     }
   }
 
@@ -502,6 +527,7 @@
 
   function openResetPane() {
     if (state.starting || state.busy) return;
+    resetOpener = document.activeElement;
     closeAllModals();
     $("#resetError").textContent = "";
     $("#resetHelp").textContent = state.snap
@@ -555,7 +581,7 @@
       toast(error.message, true);
     } finally {
       state.busy = false;
-      renderTurnPill();
+      refreshInteractivePanels();
       if (btn) {
         btn.disabled = false;
         btn.textContent = prevText || "Play Game 2 (Flipped)";
@@ -638,8 +664,8 @@
     state.timerExpiredRev = -1;
     if (!snap.turn.humanTurn || snap.turn.over) {
       state.mode = null;
-      $("#tradeModal").classList.remove("open");
-      $("#pickerModal").classList.remove("open");
+      closeLegacyModal($("#tradeModal"));
+      closeLegacyModal($("#pickerModal"));
     }
     renderAll();
   }
@@ -1747,12 +1773,14 @@
     const percent = Math.round(probability * 100);
     const display = !snap.turn.over && percent === 0 ? "<1%"
       : !snap.turn.over && percent === 100 ? ">99%" : `${percent}%`;
+    const botDisplay = !snap.turn.over && percent === 0 ? ">99%"
+      : !snap.turn.over && percent === 100 ? "<1%" : `${100 - percent}%`;
     panel.style.setProperty("--human-color", PLAYER[color].hi);
     panel.style.setProperty("--bot-color", PLAYER[color === "red" ? "blue" : "red"].hi);
     panel.style.setProperty("--human-share", `${probability * 100}%`);
     panel.setAttribute("aria-busy", String(state.busy || state.starting));
     panel.classList.toggle("updating", state.busy || state.starting);
-    panel.title = `You: ${display} · Clairo: ${100 - percent}%. Clairo's model estimate; dice and hidden cards can change the outcome.`;
+    panel.title = `You: ${display} · Clairo: ${botDisplay}. Clairo's model estimate; dice and hidden cards can change the outcome.`;
     $("#evaluationValue").textContent = display;
     $("#evaluationTrack").setAttribute("aria-valuenow", String(percent));
     $("#evaluationTrack").setAttribute("aria-valuetext", `${display} estimated chance for you`);
@@ -1917,8 +1945,12 @@
 
   function openDiscard() {
     if (state.busy || state.starting || !state.snap || !state.snap.turn.discarding) return;
-    $("#discardModal").classList.add("open");
     renderDiscard(true);
+    openLegacyModal("discardModal");
+  }
+
+  function canDiscardCard(card) {
+    return !state.busy && !state.starting && !card.disabled && card.getAttribute("aria-disabled") !== "true";
   }
 
   function renderDiscard(force = false) {
@@ -1927,13 +1959,12 @@
     const turn = snap.turn;
     const modal = $("#discardModal");
     if (!turn.humanTurn || !turn.discarding || turn.remainingDiscards <= 0) {
-      modal.classList.remove("open");
+      closeLegacyModal(modal);
       state.discardNeed = -1;
       return;
     }
-    if (!modal.classList.contains("open")) {
-      if (!force) modal.classList.add("open");
-    }
+    const shouldOpen = !force && !modal.classList.contains("open");
+    const cardFocus = capturePickerFocus($("#discardCards"));
     if (state.discardNeed !== turn.remainingDiscards) {
       state.discardNeed = turn.remainingDiscards;
       state.discardSelected = {};
@@ -1948,24 +1979,29 @@
       const picked = state.discardSelected[resource] || 0;
       const canAdd = !state.busy && have > picked && selectedTotal < turn.remainingDiscards;
       return `<div class="pick-card ${picked ? "selected" : ""} ${have ? "" : "disabled"}"
-        ${canAdd ? `data-discard-card="${resource}"` : ""}
         style="--card-hi:${palette.hi};--card-lo:${palette.lo}"
         title="${canAdd ? `Click to discard 1 ${palette.name}` : palette.name}">
         ${picked ? `<button type="button" class="minus" data-minus="${resource}" ${state.busy ? "disabled" : ""} aria-label="Remove ${palette.name}">−</button>` : ""}
-        <svg class="rc-icon"><use href="#${palette.icon}"/></svg>
-        <div class="pick-name">${palette.name}</div>
-        <div class="pick-count">${picked} / ${have}</div>
+        <button type="button" class="discard-card-add" data-discard-card="${resource}" ${canAdd ? "" : "disabled"}
+          aria-label="Discard ${palette.name}, ${picked} selected of ${have}">
+          <svg class="rc-icon"><use href="#${palette.icon}"/></svg>
+          <span class="pick-name">${palette.name}</span>
+          <span class="pick-count">${picked} / ${have}</span>
+        </button>
       </div>`;
     }).join("");
     for (const card of $$("[data-discard-card]")) {
       card.onclick = (e) => {
-        if (state.busy || state.starting || e.target.closest("[data-minus]")) return;
+        if (!canDiscardCard(card) || e.target.closest("[data-minus]")) return;
         const resource = card.dataset.discardCard;
         const selected = Object.values(state.discardSelected).reduce((a, b) => a + b, 0);
         if (selected < turn.remainingDiscards) {
           state.discardSelected[resource] = (state.discardSelected[resource] || 0) + 1;
           renderDiscard();
         }
+      };
+      card.onkeydown = (event) => {
+        if (event.repeat && ["Enter", " "].includes(event.key)) event.preventDefault();
       };
     }
     for (const button of $$("[data-minus]")) {
@@ -1979,6 +2015,9 @@
     }
     $("#discardCount").textContent = `${selectedTotal} / ${turn.remainingDiscards} selected`;
     $("#discardBtn").disabled = state.busy || selectedTotal !== turn.remainingDiscards;
+    if (cardFocus?.startsWith("[data-discard-card=") && !$("#discardBtn").disabled) $("#discardBtn").focus();
+    else restorePickerFocus($("#discardCards"), cardFocus);
+    if (shouldOpen) openLegacyModal("discardModal");
     $("#discardBtn").onclick = async () => {
       if (state.busy || state.starting || selectedTotal !== turn.remainingDiscards) return;
       const resources = [];
@@ -1995,16 +2034,13 @@
         const snap = await api("/api/discard", { game: gameId(), resources, revision: state.snap.revision });
         state.discardNeed = -1;
         state.discardSelected = {};
-        modal.classList.remove("open");
+        closeLegacyModal(modal);
         applySnapshot(snap);
       } catch (error) {
         toast(error.message, true);
       } finally {
         state.busy = false;
-        renderTurnPill();
-        renderControls();
-        renderHand();
-        renderCoach();
+        refreshInteractivePanels();
         renderDiscard();
       }
     };
@@ -2032,12 +2068,13 @@
     $("#pickerHint").textContent = `Click ${targetCount === 1 ? "a card" : "two cards"} below to add to your pile (click a chosen card to remove it).`;
     $("#pickerChoices").classList.add("cards-layout");
     renderYearOfPlenty();
-    $("#pickerModal").classList.add("open");
+    openLegacyModal("pickerModal");
   }
 
   function renderYearOfPlenty() {
     const p = state.picker;
     if (!p || p.kind !== "yop") return;
+    const pickerFocus = capturePickerFocus($("#pickerChoices"));
     const { picked, seen, targetCount } = p;
     const canAdd = (res) => {
       if (picked.length >= targetCount) return false;
@@ -2111,9 +2148,10 @@
       p.picked = [];
       renderYearOfPlenty();
     };
+    restorePickerFocus($("#pickerChoices"), pickerFocus, matched ? "#yopConfirmBtn" : "[data-yop-add]:not(:disabled)");
     $("#yopConfirmBtn").onclick = () => {
       if (!matched) return;
-      $("#pickerModal").classList.remove("open");
+      closeLegacyModal($("#pickerModal"));
       sendAction(matched.index);
     };
   }
@@ -2136,13 +2174,13 @@
       </button>`;
     }).join("")}</div>`;
     bindPicker();
-    $("#pickerModal").classList.add("open");
+    openLegacyModal("pickerModal");
   }
 
   function bindPicker() {
     for (const button of $$("#pickerChoices [data-index]")) {
       button.onclick = () => {
-        $("#pickerModal").classList.remove("open");
+        closeLegacyModal($("#pickerModal"));
         sendAction(Number(button.dataset.index));
       };
     }
@@ -2228,16 +2266,18 @@
       state.trade.gives.push(rows[0].give);
     }
     renderTrade();
-    $("#tradeModal").classList.add("open");
+    openLegacyModal("tradeModal");
   }
 
   function renderTrade() {
     const body = $("#tradeBody");
+    const pickerFocus = capturePickerFocus(body);
     const snap = state.snap;
     const t = state.trade;
     if (!snap || !t) return;
     if (state.busy) {
       body.innerHTML = `<div class="empty-note" role="status">Trading…</div>`;
+      restorePickerFocus(body, pickerFocus);
       return;
     }
     const rows = snap.trades || [];
@@ -2395,6 +2435,7 @@
       t.gets = [];
       renderTrade();
     };
+    restorePickerFocus(body, pickerFocus, pairs ? "#tradeConfirmBtn" : "[data-trade-add-get]:not(:disabled)");
     $("#tradeConfirmBtn").onclick = async () => {
       if (!pairs || state.busy || state.starting) return;
       let completed = 0;
@@ -2421,7 +2462,7 @@
           applySnapshot(nextSnap);
           completed += 1;
         }
-        $("#tradeModal").classList.remove("open");
+        closeLegacyModal($("#tradeModal"));
       } catch (error) {
         const remaining = pairs.slice(completed);
         state.trade = { gives: remaining.map(([give]) => give), gets: remaining.map(([, get]) => get),
@@ -2429,11 +2470,7 @@
         toast(`${completed ? `${completed} trade${completed === 1 ? "" : "s"} completed. ` : ""}${error.message}`, true);
       } finally {
         state.busy = false;
-        renderTurnPill();
-        renderControls();
-        renderDice();
-        renderHand();
-        renderCoach();
+        refreshInteractivePanels();
         if ($("#tradeModal").classList.contains("open")) renderTrade();
       }
     };
@@ -2487,7 +2524,7 @@
     nextLegBtn.textContent = "Play Game 2 (Flipped)";
     nextLegBtn.classList.remove("hidden");
     rematchBtn.classList.add("hidden");
-    $("#winnerModal").classList.add("open");
+    openLegacyModal("winnerModal");
     if (!TRAINING) refreshMe();
   }
 
@@ -2495,7 +2532,7 @@
     const snap = state.snap;
     if (!snap) return;
     if (!snap.turn.over) {
-      $("#winnerModal").classList.remove("open");
+      closeLegacyModal($("#winnerModal"));
       state.winnerId = null;
       return;
     }
@@ -2531,16 +2568,94 @@
       rematchBtn.classList.remove("hidden");
     }
 
-    $("#winnerModal").classList.add("open");
+    openLegacyModal("winnerModal");
     refreshMe();
   }
 
   // ---------------------------------------------------------------- modal helpers
 
+  let resetOpener = null;
+  const modalOpeners = new WeakMap();
+  const focusableSelector = "button, input, select, textarea, a[href], [tabindex]";
+
+  function usableFocusTarget(element) {
+    return Boolean(element && element.isConnected !== false && !element.disabled && !element.hidden
+      && (!element.getClientRects || element.getClientRects().length));
+  }
+
+  function restoreControlFocus(opener, fallback = $("#newGameBtn")) {
+    const target = opener !== document.body && usableFocusTarget(opener) ? opener
+      : usableFocusTarget(fallback) ? fallback : $("#newGameBtn");
+    if (usableFocusTarget(target)) target.focus();
+  }
+
+  function modalFocusTargets(modal) {
+    return Array.from(modal.querySelectorAll(focusableSelector))
+      .filter(element => usableFocusTarget(element) && element.tabIndex !== -1);
+  }
+
+  function openLegacyModal(id) {
+    const modal = $("#" + id);
+    if (modal.classList.contains("open")) return;
+    modalOpeners.set(modal, document.activeElement);
+    for (const other of $$(".modal.open")) if (other !== modal) closeLegacyModal(other, false);
+    modal.classList.add("open");
+    const first = modalFocusTargets(modal)[0] || modal;
+    first.focus();
+  }
+
+  function closeLegacyModal(modal, restore = true) {
+    if (!modal.classList.contains("open")) return;
+    const containedFocus = modal.contains(document.activeElement);
+    modal.classList.remove("open");
+    if (restore && containedFocus) restoreControlFocus(modalOpeners.get(modal), modal.id === "tradeModal" ? $("#tradeBtn") : $("#newGameBtn"));
+    modalOpeners.delete(modal);
+  }
+
+  function handleModalKeyboard(event) {
+    const modal = $$(".modal.open").at(-1);
+    if (!modal) return false;
+    if (event.key === "Tab") {
+      const targets = modalFocusTargets(modal);
+      const index = targets.indexOf(document.activeElement);
+      if (!targets.length) { event.preventDefault(); modal.focus(); }
+      else if (index < 0 || (event.shiftKey ? index === 0 : index === targets.length - 1)) {
+        event.preventDefault();
+        targets[event.shiftKey ? targets.length - 1 : 0].focus();
+      }
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      if (!["winnerModal", "authModal"].includes(modal.id)) closeLegacyModal(modal);
+    }
+    return true;
+  }
+
+  // Rebuilding a card picker should keep keyboard users in the same choice.
+  function capturePickerFocus(container) {
+    const active = document.activeElement;
+    if (!active || !container.contains(active)) return null;
+    if (active.id) return "#" + active.id;
+    for (const attribute of ["data-hand-dev", "data-hand-trade", "data-build", "data-discard-card", "data-minus", "data-yop-add", "data-yop-remove",
+      "data-trade-add-give", "data-trade-add-get", "data-trade-rm-give", "data-trade-rm-get"]) {
+      if (active.hasAttribute(attribute)) return `[${attribute}="${active.getAttribute(attribute)}"]`;
+    }
+    return null;
+  }
+
+  function restorePickerFocus(container, selector, preferred = null) {
+    if (!selector) return;
+    const previous = container.querySelector(selector);
+    const next = preferred && container.querySelector(preferred);
+    const target = usableFocusTarget(previous) ? previous : usableFocusTarget(next) ? next
+      : Array.from(container.querySelectorAll(focusableSelector)).find(usableFocusTarget);
+    if (target) target.focus();
+    else container.closest?.(".modal")?.querySelector("[data-close]")?.focus();
+  }
+
   function closeAllModals() {
     if ($("#resetPane").open) $("#resetPane").close();
     if ($("#reviewPane").open) $("#reviewPane").close();
-    for (const modal of $$(".modal")) modal.classList.remove("open");
+    for (const modal of $$(".modal")) closeLegacyModal(modal, false);
   }
 
   function escapeHtml(text) {
@@ -2565,6 +2680,10 @@
     $("#newGameBtn").onclick = requestNewMatch;
     $("#resetClose").onclick = closeResetPane;
     $("#resetCancel").onclick = closeResetPane;
+    $("#resetPane").addEventListener("close", () => {
+      restoreControlFocus(resetOpener);
+      resetOpener = null;
+    });
     $("#resetPane").addEventListener("cancel", (event) => {
       if (state.starting) event.preventDefault();
     });
@@ -2610,12 +2729,12 @@
     }
 
     for (const button of $$("[data-close]")) {
-      button.onclick = () => $("#" + button.dataset.close).classList.remove("open");
+      button.onclick = () => closeLegacyModal($("#" + button.dataset.close));
     }
     for (const modal of $$(".modal")) {
       modal.addEventListener("pointerdown", (event) => {
         if (event.target === modal && !["winnerModal", "authModal"].includes(modal.id)) {
-          modal.classList.remove("open");
+          closeLegacyModal(modal);
         }
       });
     }
@@ -2623,6 +2742,7 @@
     // Colonist-style keyboard shortcuts (Space Roll/End, R/S/C Build, T Trade, D Dev, K Knight, Esc Cancel)
     document.addEventListener("keydown", (event) => {
       if ($("#reviewPane").open || $("#resetPane").open) return;
+      if (handleModalKeyboard(event)) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       const tag = (event.target && event.target.tagName) || "";
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
@@ -2635,7 +2755,7 @@
         let handled = false;
         for (const id of ["tradeModal", "pickerModal", "statsModal"]) {
           const m = $("#" + id);
-          if (m && m.classList.contains("open")) { m.classList.remove("open"); handled = true; }
+          if (m && m.classList.contains("open")) { closeLegacyModal(m); handled = true; }
         }
         if ($("#costsPopover") && !$("#costsPopover").classList.contains("hidden")) {
           $("#costsPopover").classList.add("hidden");

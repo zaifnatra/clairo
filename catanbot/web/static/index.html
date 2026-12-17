@@ -317,7 +317,7 @@
 </dialog>
 
 <!-- Modals (all IDs preserved for full API & test compatibility) -->
-<div class="modal auth-modal" id="authModal">
+<div class="modal auth-modal" id="authModal" role="dialog" aria-modal="true" aria-labelledby="authHeading" tabindex="-1">
   <div class="modal-card auth-card">
     <div class="modal-head">
       <h2 id="authHeading">Sign in</h2>
@@ -344,7 +344,7 @@
   </div>
 </div>
 
-<div class="modal stats-modal" id="statsModal">
+<div class="modal stats-modal" id="statsModal" role="dialog" aria-modal="true" aria-labelledby="statsUsername" tabindex="-1">
   <div class="modal-card stats-card">
     <div class="modal-head">
       <h2 id="statsUsername">Record</h2>
@@ -360,16 +360,16 @@
   </div>
 </div>
 
-<div class="modal" id="discardModal">
+<div class="modal" id="discardModal" role="dialog" aria-modal="true" aria-labelledby="discardTitle" tabindex="-1">
   <div class="modal-card narrow">
-    <div class="modal-head"><h2>Discard cards</h2><button class="icon-btn" data-close="discardModal" aria-label="Close"><svg><use href="#i-close"/></svg></button></div>
+    <div class="modal-head"><h2 id="discardTitle">Discard cards</h2><button class="icon-btn" data-close="discardModal" aria-label="Close"><svg><use href="#i-close"/></svg></button></div>
     <p class="muted" id="discardHint"></p>
     <div class="resource-picker" id="discardCards"></div>
     <div class="modal-actions"><span id="discardCount" class="muted"></span><button class="primary" id="discardBtn" disabled>Discard</button></div>
   </div>
 </div>
 
-<div class="modal" id="pickerModal">
+<div class="modal" id="pickerModal" role="dialog" aria-modal="true" aria-labelledby="pickerTitle" tabindex="-1">
   <div class="modal-card narrow">
     <div class="modal-head"><h2 id="pickerTitle">Choose</h2><button class="icon-btn" data-close="pickerModal" aria-label="Close"><svg><use href="#i-close"/></svg></button></div>
     <p class="muted" id="pickerHint"></p>
@@ -377,15 +377,15 @@
   </div>
 </div>
 
-<div class="modal" id="tradeModal">
+<div class="modal" id="tradeModal" role="dialog" aria-modal="true" aria-labelledby="tradeTitle" tabindex="-1">
   <div class="modal-card trade-card">
-    <div class="modal-head"><h2>Trade with the bank</h2><button class="icon-btn" data-close="tradeModal" aria-label="Close"><svg><use href="#i-close"/></svg></button></div>
+    <div class="modal-head"><h2 id="tradeTitle">Trade with the bank</h2><button class="icon-btn" data-close="tradeModal" aria-label="Close"><svg><use href="#i-close"/></svg></button></div>
     <p class="muted">Ports lower the rate. Pick what you want to receive.</p>
     <div id="tradeBody"></div>
   </div>
 </div>
 
-<div class="modal winner-modal" id="winnerModal">
+<div class="modal winner-modal" id="winnerModal" role="dialog" aria-modal="true" aria-labelledby="winnerTitle" tabindex="-1">
   <div class="modal-card winner-card">
     <h1 id="winnerTitle">You win</h1>
     <p class="muted winner-sub" id="winnerSub"></p>
