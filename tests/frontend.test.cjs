@@ -33,7 +33,7 @@ function response(value, status = 200) {
   return { ok: status < 400, status, statusText: 'Error', json: async () => value };
 }
 
-function fixture(transport, { realHand = false, realControls = false, realCoach = false, legacy = false, storageWritesFail = false, coarsePointer = false } = {}) {
+function fixture(transport, { realHand = false, realControls = false, realCoach = false, legacy = false, storageWritesFail = false, storageReadsFail = false, coarsePointer = false } = {}) {
   const nodes = new Map(), timers = new Map(), calls = [], listeners = new Map(), blobs = [];
   let timerId = 0;
   const document = { activeElement: null };
@@ -42,7 +42,8 @@ function fixture(transport, { realHand = false, realControls = false, realCoach 
       const classes = new Set();
       nodes.set(selector, {
         id: selector.startsWith('#') ? selector.slice(1) : '',
-        textContent: '', innerHTML: '', disabled: false, hidden: false, open: false,
+        textContent: '', htmlText: '', htmlWrites: 0,
+        get innerHTML() { return this.htmlText; }, set innerHTML(value) { this.htmlText = value; this.htmlWrites += 1; }, disabled: false, hidden: false, open: false,
         tabIndex: 0, isConnected: true, children: [], attributes: new Map(), events: new Map(),
         focus() { document.activeElement = this; },
         contains(element) { return element === this || this.children.some(child => child === element || child.contains(element)); },
@@ -65,7 +66,7 @@ function fixture(transport, { realHand = false, realControls = false, realCoach 
       querySelectorAll: selector => selector === ".modal" ? [node("#winnerModal")]
         : selector === ".modal.open" ? [...nodes.values()].filter(element => element.id.endsWith("Modal") && element.classList.contains("open")) : [],
       addEventListener: (name, fn) => listeners.set(name, fn) }),
-    localStorage: { setItem: (key, value) => { if (storageWritesFail) throw new Error('Storage blocked'); storage.set(key, value); }, getItem: key => storage.get(key) },
+    localStorage: { setItem: (key, value) => { if (storageWritesFail) throw new Error('Storage blocked'); storage.set(key, value); }, getItem: key => { if (storageReadsFail) throw new Error('Storage blocked'); return storage.get(key); } },
     setTimeout: (callback, ms) => { const id = ++timerId; timers.set(id, { callback, ms }); return id; },
     clearTimeout: id => timers.delete(id),
     fetch: async (url, options) => {
@@ -1134,4 +1135,106 @@ test('missing, nonfinite, and hidden SVG geometry cannot cause touch placement',
     assert.equal(f.calls.length, 0);
     assert.equal(f.state.mode, 'settlement');
   }
+});
+
+test('automatic first start adopts a valid save that appears while new-game request is pending', async () => {
+  const initial = deferred();
+  const newId = 'd'.repeat(32), savedId = 'e'.repeat(32);
+  const newResume = { version: 1, id: newId, seed: 123, actions: [] };
+  const savedResume = { version: 1, id: savedId, seed: 456, actions: [0, 1] };
+  const f = fixture(url => url === '/api/new' ? initial.promise
+    : response(snapshot({ id: savedId, revision: 2, training: true, resume: savedResume })), { realHand: true, realControls: true });
+  f.state.snap = null;
+  f.state.stateless = true;
+  const pending = f.startMatch();
+  const appearedSave = JSON.stringify({ resume: savedResume, revision: 2, reviews: [], events: [] });
+  f.storage.set('clairoPracticeSave', appearedSave);
+  initial.resolve(response(snapshot({ id: newId, revision: 0, training: true, resume: newResume })));
+  assert.equal(await pending, true);
+  assert.equal(f.state.snap.id, savedId);
+  assert.equal(JSON.parse(f.storage.get('clairoPracticeSave')).resume.id, savedId);
+  assert.deepEqual(f.calls.map(call => call.url), ['/api/new', '/api/state']);
+  assert.equal(f.node('#controlsPanel').htmlWrites, 1); // Restore owns the final interactive redraw.
+  assert.equal(f.state.pendingPracticeSave, null);
+});
+
+
+test('explicit first Reset still replaces a save appearing during its pending request', async () => {
+  const initial = deferred();
+  const newId = 'd'.repeat(32), savedId = 'e'.repeat(32), newResume = { version: 1, id: newId, seed: 123, actions: [] };
+  const f = fixture(() => initial.promise);
+  f.state.snap = null;
+  f.state.stateless = true;
+  const pending = f.startMatch({ fromReset: true });
+  f.storage.set('clairoPracticeSave', JSON.stringify({ resume: { ...newResume, id: savedId, actions: [0, 1] }, revision: 2 }));
+  initial.resolve(response(snapshot({ id: newId, revision: 0, training: true, resume: newResume })));
+  assert.equal(await pending, true);
+  assert.equal(f.state.snap.id, newId);
+  assert.equal(JSON.parse(f.storage.get('clairoPracticeSave')).resume.id, newId);
+  assert.deepEqual(f.calls.map(call => call.url), ['/api/new']);
+});
+
+test('appeared-save adoption failure preserves it and exposes the saved-game retry', async () => {
+  const initial = deferred();
+  let fails = true;
+  const newId = 'd'.repeat(32), savedId = 'e'.repeat(32), savedResume = { version: 1, id: savedId, seed: 456, actions: [0, 1] };
+  const f = fixture(url => url === '/api/new' ? initial.promise : fails ? response({ error: 'Offline' }, 503)
+    : response(snapshot({ id: savedId, revision: 2, training: true, resume: savedResume })), { realHand: true, realCoach: true });
+  f.state.snap = null;
+  f.state.stateless = true;
+  const pending = f.startMatch();
+  const appearedSave = JSON.stringify({ resume: savedResume, revision: 2, reviews: [], events: [] });
+  f.storage.set('clairoPracticeSave', appearedSave);
+  initial.resolve(response(snapshot({ id: newId, revision: 0, training: true,
+    resume: { version: 1, id: newId, seed: 123, actions: [] } })));
+  assert.equal(await pending, false);
+  assert.equal(f.state.snap, null);
+  assert.equal(f.state.starting, false);
+  assert.equal(f.storage.get('clairoPracticeSave'), appearedSave);
+  assert.match(f.node('#controlsPanel').innerHTML, /Retry saved game/);
+  fails = false;
+  assert.equal(await f.node('#retrySavedGame').onclick(), true);
+  assert.equal(f.state.snap.id, savedId);
+  assert.equal(f.calls.filter(call => call.url === '/api/new').length, 1);
+});
+
+test('a malformed save appearing during automatic startup remains until deliberate Reset', async () => {
+  const initial = deferred(), newId = 'd'.repeat(32);
+  const f = fixture(() => initial.promise, { realHand: true, realCoach: true });
+  f.state.snap = null;
+  f.state.stateless = true;
+  const pending = f.startMatch();
+  f.storage.set('clairoPracticeSave', '{broken');
+  initial.resolve(response(snapshot({ id: newId, revision: 0, training: true,
+    resume: { version: 1, id: newId, seed: 123, actions: [] } })));
+  assert.equal(await pending, false);
+  assert.equal(f.storage.get('clairoPracticeSave'), '{broken');
+  assert.equal(f.state.snap, null);
+  assert.equal(f.state.pendingPracticeSave, '{broken');
+  assert.equal(f.calls.length, 1);
+});
+
+
+test('automatic startup remains usable when browser saves cannot be read', async () => {
+  const id = 'f'.repeat(32), resume = { version: 1, id, seed: 123, actions: [] };
+  const f = fixture(() => response(snapshot({ id, revision: 0, training: true, resume })), { realHand: true, storageReadsFail: true, storageWritesFail: true });
+  f.state.snap = null;
+  f.state.stateless = true;
+  assert.equal(await f.startMatch(), true);
+  assert.equal(f.state.snap.id, id);
+  assert.equal(f.state.starting, false);
+  assert.deepEqual(f.calls.map(call => call.url), ['/api/new']);
+  assert.match(f.node('#toast').textContent, /Browser saving is unavailable/);
+});
+
+test('an empty saved slot does not block automatic startup', async () => {
+  const id = 'f'.repeat(32), resume = { version: 1, id, seed: 123, actions: [] };
+  const f = fixture(() => response(snapshot({ id, revision: 0, training: true, resume })), { realHand: true });
+  f.state.snap = null;
+  f.state.stateless = true;
+  f.storage.set('clairoPracticeSave', '');
+  assert.equal(await f.startMatch(), true);
+  assert.equal(f.state.snap.id, id);
+  assert.equal(JSON.parse(f.storage.get('clairoPracticeSave')).resume.id, id);
+  assert.equal(f.calls.length, 1);
 });

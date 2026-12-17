@@ -465,6 +465,7 @@
     const oldId = gameId();
     const previous = state.snap;
     const fromReset = options.fromReset === true;
+    let restoreOwnsLifecycle = false;
     state.startupError = "";
     state.practiceSaveError = "";
     syncResetControls();
@@ -483,7 +484,20 @@
       if (oldId) payload.reuseBotFrom = oldId;
       const snap = await api("/api/new", payload);
       if (!validSnapshot(snap)) throw new Error("The game response was incomplete. Try again.");
-      publicReplayForSnapshot(snap);
+      const publicReplay = publicReplayForSnapshot(snap);
+      if (TRAINING && publicReplay && !fromReset && !previous) {
+        let appearedSave = null, appearedRecord = null;
+        try { appearedSave = localStorage.getItem("clairoPracticeSave"); } catch (_) {}
+        try { appearedRecord = JSON.parse(appearedSave); } catch (_) {}
+        if (appearedSave && (!validPracticeReplay(appearedRecord?.resume)
+          || appearedRecord.resume.id !== snap.id || appearedRecord.resume.seed !== snap.resume.seed
+          || appearedRecord.resume.actions.length > snap.resume.actions.length)) {
+          // Another tab saved during the request; load it instead of replacing it.
+          restoreOwnsLifecycle = true;
+          state.starting = false;
+          return await restorePracticeGame(appearedSave, true);
+        }
+      }
       state.pendingMatch = null;
       state.winnerId = null;
       state.mode = null;
@@ -511,15 +525,17 @@
       else toast(error.message, true);
       return false;
     } finally {
-      state.starting = false;
-      // Snapshots render while starting is true; refresh their interactive state.
-      refreshInteractivePanels();
-      if (fromReset && state.startupError && $("#resetPane").open) {
-        $(Number.isInteger(options.seed) ? "#restartBoardBtn" : "#freshBoardBtn").focus();
-      } else if (fromReset && !state.startupError && (!document.activeElement || document.activeElement === document.body || document.activeElement.isConnected === false)) {
-        const targets = state.snap?.turn.initial ? [...$("#board").querySelectorAll("[data-kind]")].filter(usableFocusTarget) : [];
-        if (targets.length) focusBoardTarget(targets[0], targets);
-        else restoreControlFocus(null);
+      if (!restoreOwnsLifecycle) {
+        state.starting = false;
+        // Snapshots render while starting is true; refresh their interactive state.
+        refreshInteractivePanels();
+        if (fromReset && state.startupError && $("#resetPane").open) {
+          $(Number.isInteger(options.seed) ? "#restartBoardBtn" : "#freshBoardBtn").focus();
+        } else if (fromReset && !state.startupError && (!document.activeElement || document.activeElement === document.body || document.activeElement.isConnected === false)) {
+          const targets = state.snap?.turn.initial ? [...$("#board").querySelectorAll("[data-kind]")].filter(usableFocusTarget) : [];
+          if (targets.length) focusBoardTarget(targets[0], targets);
+          else restoreControlFocus(null);
+        }
       }
     }
   }
