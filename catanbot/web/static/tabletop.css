@@ -432,3 +432,10 @@
 .decision-comparison h3, .decision-comparison p:not(.decision-action),
 .decision-comparison .decision-preference { color: #626e59; }
 .training .decision-row summary:focus-visible { outline-offset: -3px; }
+
+/* Apply side insets once to the game and sidebar; retain the dock's bottom inset. */
+.training .colonist-shell {
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+}
+.training .topbar { padding-top: max(10px, env(safe-area-inset-top, 0px)); }

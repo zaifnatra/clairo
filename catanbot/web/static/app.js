@@ -1987,11 +1987,61 @@
     focusBoardTarget(next, targets);
   }
 
+  function touchPlacementEvent(event) {
+    if (!Number.isFinite(event.clientX) || !Number.isFinite(event.clientY) || event.pointerType === "mouse") return false;
+    if (event.detail === 0 && !["touch", "pen"].includes(event.pointerType)) return false;
+    return ["touch", "pen"].includes(event.pointerType) || event.sourceCapabilities?.firesTouchEvents === true
+      || window.matchMedia?.("(pointer: coarse)").matches === true;
+  }
+
+  function screenTargetPoint(target, xAttribute, yAttribute) {
+    const xValue = target.getAttribute(xAttribute), yValue = target.getAttribute(yAttribute);
+    const matrix = target.getScreenCTM?.();
+    if (xValue == null || yValue == null || String(xValue).trim() === "" || String(yValue).trim() === "" || !matrix) return null;
+    if (![matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f].every(Number.isFinite)
+      || matrix.a * matrix.d - matrix.b * matrix.c === 0) return null;
+    const x = Number(xValue), y = Number(yValue);
+    const point = {x: matrix.a * x + matrix.c * y + matrix.e, y: matrix.b * x + matrix.d * y + matrix.f};
+    return Number.isFinite(point.x) && Number.isFinite(point.y) ? point : null;
+  }
+
+  function nearbyPlacementTarget(event) {
+    const turn = state.snap?.turn;
+    if (!turn?.humanTurn || turn.over || turn.movingRobber) return null;
+    const candidates = [];
+    for (const target of $("#board").querySelectorAll("[data-kind]")) {
+      const kind = target.dataset.kind;
+      let distance;
+      if (kind === "node") {
+        const type = state.mode === "city" && !turn.initial ? "BUILD_CITY" : "BUILD_SETTLEMENT";
+        if (!state.snap.actions.some(action => action.type === type && action.value === Number(target.dataset.node))) continue;
+        const point = screenTargetPoint(target, "cx", "cy");
+        if (!point) continue;
+        distance = Math.hypot(event.clientX - point.x, event.clientY - point.y);
+      } else if (kind === "edge") {
+        const edge = target.dataset.edge.split("-").map(Number);
+        if (!state.snap.actions.some(action => action.type === "BUILD_ROAD" && action.value[0] === edge[0] && action.value[1] === edge[1])) continue;
+        const a = screenTargetPoint(target, "x1", "y1"), b = screenTargetPoint(target, "x2", "y2");
+        if (!a || !b) continue;
+        const dx = b.x - a.x, dy = b.y - a.y, lengthSquared = dx * dx + dy * dy;
+        const along = lengthSquared ? Math.max(0, Math.min(1, ((event.clientX - a.x) * dx + (event.clientY - a.y) * dy) / lengthSquared)) : 0;
+        distance = Math.hypot(event.clientX - a.x - along * dx, event.clientY - a.y - along * dy);
+      } else continue;
+      if (distance <= 22) candidates.push({target, distance});
+    }
+    candidates.sort((a, b) => a.distance - b.distance);
+    // Shared endpoints and equally close sites need a clearer tap.
+    if (candidates.length > 1 && candidates[1].distance - candidates[0].distance <= 2) return null;
+    return candidates[0]?.target || null;
+  }
+
   function onBoardClick(event) {
     if (state.busy || state.starting || $("#resetPane").open || $("#reviewPane").open) return;
-    const hit = event.target.closest("[data-kind]");
+    let hit = event.target.closest("[data-kind]");
+    const touchPlacement = touchPlacementEvent(event) && !state.snap?.turn.movingRobber && hit?.dataset.kind !== "hex";
+    if (touchPlacement && hit?.dataset.kind !== "node") hit = nearbyPlacementTarget(event);
     if (!hit) {
-      if (state.mode) {
+      if (state.mode && !touchPlacement) {
         state.mode = null;
         renderBoard();
         renderControls();

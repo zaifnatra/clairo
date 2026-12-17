@@ -8,7 +8,7 @@ const app = fs.readFileSync(path.join(__dirname, '../catanbot/web/static/app.js'
 // Isolate request/state behavior without a browser or production test hooks.
 const hooks = `
   renderAll = renderTurnPill = renderControls = renderDice = renderHand = renderCoach = renderEvaluation = () => {};
-  globalThis.trainer = { state, api, sendAction, startMatch, renderDiscard, renderTrade, poll, applySnapshot, savedReviews, savedEvents, onBoardKeydown, syncBoardTargetFocus, bind, reviewMoveLabel, reviewFact, openLegacyModal, closeLegacyModal, handleModalKeyboard, capturePickerFocus, restorePickerFocus, canDiscardCard, openDiscard, resumeOrStartMatch, playNextLeg, resignGame, refreshInteractivePanels, validPracticeReplay, initializePracticeGame, restorePracticeGame, openDecisionReview, downloadDecisionReview, renderLog };
+  globalThis.trainer = { state, api, sendAction, startMatch, renderDiscard, renderTrade, poll, applySnapshot, savedReviews, savedEvents, onBoardKeydown, syncBoardTargetFocus, bind, reviewMoveLabel, reviewFact, openLegacyModal, closeLegacyModal, handleModalKeyboard, capturePickerFocus, restorePickerFocus, canDiscardCard, openDiscard, resumeOrStartMatch, playNextLeg, resignGame, refreshInteractivePanels, validPracticeReplay, initializePracticeGame, restorePracticeGame, openDecisionReview, downloadDecisionReview, renderLog, onBoardClick, nearbyPlacementTarget };
 `;
 assert.ok(app.includes('  boot();'), 'the app bootstrap must remain discoverable');
 
@@ -33,7 +33,7 @@ function response(value, status = 200) {
   return { ok: status < 400, status, statusText: 'Error', json: async () => value };
 }
 
-function fixture(transport, { realHand = false, realControls = false, realCoach = false, legacy = false, storageWritesFail = false } = {}) {
+function fixture(transport, { realHand = false, realControls = false, realCoach = false, legacy = false, storageWritesFail = false, coarsePointer = false } = {}) {
   const nodes = new Map(), timers = new Map(), calls = [], listeners = new Map(), blobs = [];
   let timerId = 0;
   const document = { activeElement: null };
@@ -60,7 +60,7 @@ function fixture(transport, { realHand = false, realControls = false, realCoach 
   };
   const storage = new Map();
   const context = vm.createContext({
-    console, AbortController, Blob, URL: { createObjectURL(blob) { blobs.push(blob); return "blob:test"; }, revokeObjectURL() {} }, location: { pathname: legacy ? '/' : '/train' }, window: { confirm: () => true }, performance: { now: () => 0 },
+    console, AbortController, Blob, URL: { createObjectURL(blob) { blobs.push(blob); return "blob:test"; }, revokeObjectURL() {} }, location: { pathname: legacy ? '/' : '/train' }, window: { confirm: () => true, matchMedia: () => ({matches: coarsePointer}) }, performance: { now: () => 0 },
     document: Object.assign(document, { createElement: () => ({click() {}}), querySelector: node,
       querySelectorAll: selector => selector === ".modal" ? [node("#winnerModal")]
         : selector === ".modal.open" ? [...nodes.values()].filter(element => element.id.endsWith("Modal") && element.classList.contains("open")) : [],
@@ -1009,4 +1009,129 @@ test('Costs pointer dismissal preserves outside interaction focus', () => {
   const escape = boardEvent(outside, 'Escape');
   f.listeners.get('keydown')(escape);
   assert.equal(f.document.activeElement, outside);
+});
+
+
+function placementTarget(kind, value, coordinates, matrix = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }) {
+  return { dataset: kind === 'node' ? { kind, node: String(value) } : kind === 'edge' ? { kind, edge: value } : { kind, index: String(value) },
+    getAttribute: name => coordinates[name] == null ? null : String(coordinates[name]),
+    getScreenCTM: () => matrix, closest() { return this; } };
+}
+
+function placementClick(x, y, target = { closest: () => null }, pointerType = 'touch') {
+  return { target, clientX: x, clientY: y, pointerType };
+}
+
+test('touch near misses snap to the nearest legal node using transformed screen coordinates', async () => {
+  const f = fixture(() => response(snapshot({ revision: 2 })));
+  f.state.mode = 'settlement';
+  f.state.snap.actions = [{ index: 3, type: 'BUILD_SETTLEMENT', value: 1 }];
+  const matrix = { a: 0, b: 2, c: -2, d: 0, e: 100, f: 20 };
+  const legal = placementTarget('node', 1, { cx: 10, cy: 10 }, matrix); // Screen center80,40.
+  const illegal = placementTarget('node', 2, { cx: 11, cy: 10 }, matrix);
+  f.node('#board').querySelectorAll = () => [illegal, legal];
+  assert.equal(f.nearbyPlacementTarget(placementClick(90, 45)), legal);
+  f.onBoardClick(placementClick(90, 45));
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0].body.index, 3);
+  await new Promise(resolve => setImmediate(resolve));
+});
+
+test('touch road near misses use segment distance and reject shared endpoint ambiguity', async () => {
+  const f = fixture(() => response(snapshot({ revision: 2 })));
+  f.state.mode = 'road';
+  f.state.snap.actions = [{ index: 3, type: 'BUILD_ROAD', value: [1, 2] }, { index: 4, type: 'BUILD_ROAD', value: [1, 3] }];
+  const horizontal = placementTarget('edge', '1-2', { x1: 0, y1: 0, x2: 60, y2: 0 });
+  const vertical = placementTarget('edge', '1-3', { x1: 0, y1: 0, x2: 0, y2: 60 });
+  f.node('#board').querySelectorAll = () => [vertical, horizontal];
+  f.onBoardClick(placementClick(0, 0, vertical)); // A direct paint-order hit must not choose a branch.
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.state.mode, 'road');
+  assert.equal(f.nearbyPlacementTarget(placementClick(30, 15)), horizontal);
+  f.onBoardClick(placementClick(30, 15));
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0].body.index, 3);
+  await new Promise(resolve => setImmediate(resolve));
+});
+
+test('far touches preserve build mode; mouse misses retain cancellation behavior', () => {
+  const f = fixture(() => response(snapshot()));
+  f.state.mode = 'road';
+  f.state.snap.actions = [{ index: 3, type: 'BUILD_ROAD', value: [1, 2] }];
+  f.node('#board').querySelectorAll = () => [placementTarget('edge', '1-2', { x1: 0, y1: 0, x2: 60, y2: 0 })];
+  f.onBoardClick(placementClick(30, 23));
+  assert.equal(f.state.mode, 'road');
+  assert.equal(f.calls.length, 0);
+  // Stub rendering on cancellation; the behavior under test is the mode decision.
+  f.state.snap = null;
+  f.onBoardClick(placementClick(30, 23, { closest: () => null }, 'mouse'));
+  assert.equal(f.state.mode, null);
+});
+
+test('touch snapping never selects robber hexes and respects pending guards', () => {
+  const f = fixture(() => response(snapshot()));
+  f.state.snap.actions = [{ index: 3, type: 'MOVE_ROBBER' }];
+  const hex = placementTarget('hex', 3, { cx: 0, cy: 0 });
+  f.node('#board').querySelectorAll = () => [hex];
+  assert.equal(f.nearbyPlacementTarget(placementClick(0, 0)), null);
+  f.onBoardClick(placementClick(0, 0));
+  assert.equal(f.calls.length, 0);
+  f.state.mode = 'road';
+  for (const flag of ['busy', 'starting']) {
+    f.state[flag] = true;
+    f.onBoardClick(placementClick(0, 0));
+    assert.equal(f.state.mode, 'road');
+    assert.equal(f.calls.length, 0);
+    f.state[flag] = false;
+  }
+});
+
+
+test('coarse-device assistive clicks and mouse clicks preserve their direct legal target', async () => {
+  for (const eventFields of [{ detail: 0, pointerType: '' }, { detail: 1, pointerType: 'mouse' }]) {
+    const f = fixture(() => response(snapshot({ revision: 2 })), { coarsePointer: true });
+    f.state.mode = 'road';
+    f.state.snap.actions = [{ index: 3, type: 'BUILD_ROAD', value: [1, 2] }, { index: 4, type: 'BUILD_ROAD', value: [1, 3] }];
+    const horizontal = placementTarget('edge', '1-2', { x1: 0, y1: 0, x2: 60, y2: 0 });
+    const vertical = placementTarget('edge', '1-3', { x1: 0, y1: 0, x2: 0, y2: 60 });
+    f.node('#board').querySelectorAll = () => [horizontal, vertical];
+    f.onBoardClick({ ...placementClick(0, 0, vertical), ...eventFields });
+    assert.equal(f.calls.length, 1);
+    assert.equal(f.calls[0].body.index, 4);
+    await new Promise(resolve => setImmediate(resolve));
+  }
+});
+
+test('touch road ambiguity is independent of paint order, even with zero detail', () => {
+  const f = fixture(() => response(snapshot()));
+  f.state.mode = 'road';
+  f.state.snap.actions = [{ index: 3, type: 'BUILD_ROAD', value: [1, 2] }, { index: 4, type: 'BUILD_ROAD', value: [1, 3] }];
+  const horizontal = placementTarget('edge', '1-2', { x1: 0, y1: 0, x2: 60, y2: 0 });
+  const vertical = placementTarget('edge', '1-3', { x1: 0, y1: 0, x2: 0, y2: 60 });
+  for (const targets of [[horizontal, vertical], [vertical, horizontal]]) {
+    f.node('#board').querySelectorAll = () => targets;
+    f.onBoardClick({ ...placementClick(0, 0, targets[0]), detail: 0 });
+    assert.equal(f.calls.length, 0);
+    assert.equal(f.state.mode, 'road');
+  }
+});
+
+test('missing, nonfinite, and hidden SVG geometry cannot cause touch placement', () => {
+  const f = fixture(() => response(snapshot()));
+  f.state.snap.actions = [{ index: 3, type: 'BUILD_SETTLEMENT', value: 1 }];
+  f.state.mode = 'settlement';
+  for (const target of [
+    placementTarget('node', 1, { cy: 0 }),
+    placementTarget('node', 1, { cx: '', cy: 0 }),
+    placementTarget('node', 1, { cx: 'bad', cy: 0 }),
+    placementTarget('node', 1, { cx: 0, cy: 0 }, null),
+    placementTarget('node', 1, { cx: 0, cy: 0 }, { a: Infinity, b: 0, c: 0, d: 1, e: 0, f: 0 }),
+    placementTarget('node', 1, { cx: 0, cy: 0 }, { a: 0, b: 0, c: 0, d: 0, e: 0, f: 0 }),
+  ]) {
+    f.node('#board').querySelectorAll = () => [target];
+    assert.equal(f.nearbyPlacementTarget(placementClick(0, 0)), null);
+    f.onBoardClick(placementClick(0, 0));
+    assert.equal(f.calls.length, 0);
+    assert.equal(f.state.mode, 'settlement');
+  }
 });
