@@ -851,3 +851,50 @@ test('log cards ignore prototype keys and malformed resource metadata', () => {
   assert.doesNotMatch(f.node('#log').innerHTML, /undefined|__proto__|constructor/);
   assert.match(f.node('#log').innerHTML, /i-wood/);
 });
+
+
+test('an old-game continuation cannot overwrite another tab’s reset save', () => {
+  const oldId = '6'.repeat(32), freshId = '7'.repeat(32);
+  for (const fresh of [{ id: freshId, seed: 123 }, { id: oldId, seed: 456 }]) {
+    const f = fixture(() => response(snapshot()));
+    f.state.snap = snapshot({ id: oldId });
+    const oldResume = { version: 1, id: oldId, seed: 123, actions: [0, 1] };
+    const freshSave = JSON.stringify({ resume: { ...oldResume, ...fresh, actions: [] }, revision: 0 });
+    f.storage.set('clairoPracticeSave', freshSave);
+    f.applySnapshot(snapshot({ id: oldId, revision: 2, resume: oldResume }));
+    assert.equal(f.storage.get('clairoPracticeSave'), freshSave);
+    assert.equal(f.state.saveConflictId, oldId);
+  }
+});
+
+test('deliberate Reset with a new ID replaces another tab’s save', async () => {
+  const oldId = '6'.repeat(32), freshId = '7'.repeat(32), resetId = '8'.repeat(32);
+  const resume = { version: 1, id: resetId, seed: 789, actions: [] };
+  const f = fixture(url => response(url === '/api/new' ? snapshot({ id: resetId, revision: 0, resume }) : {}));
+  f.state.snap = snapshot({ id: oldId });
+  f.storage.set('clairoPracticeSave', JSON.stringify({ resume: { ...resume, id: freshId }, revision: 0 }));
+  assert.equal(await f.startMatch({ fromReset: true }), true);
+  assert.equal(JSON.parse(f.storage.get('clairoPracticeSave')).resume.id, resetId);
+  assert.equal(f.state.saveConflictId, null);
+});
+
+test('pending old-record restore preserves a different reset save while same-record restores persist', async () => {
+  const oldId = '9'.repeat(32), freshId = '0'.repeat(32);
+  const resume = { version: 1, id: oldId, seed: 123, actions: [0, 1] };
+  const original = JSON.stringify({ resume, revision: 2, reviews: [], events: [] });
+  for (const otherTabReset of [false, true]) {
+    const f = fixture(() => response(snapshot({ id: oldId, revision: 2, training: true, resume })), { realHand: true });
+    f.state.snap = null;
+    const saved = otherTabReset ? JSON.stringify({ resume: { ...resume, id: freshId, actions: [] }, revision: 0 }) : original;
+    f.storage.set('clairoPracticeSave', saved);
+    assert.equal(await f.restorePracticeGame(original, true), true);
+    assert.equal(f.state.snap.id, oldId);
+    if (otherTabReset) {
+      assert.equal(f.storage.get('clairoPracticeSave'), saved);
+      assert.equal(f.state.saveConflictId, oldId);
+    } else {
+      assert.equal(JSON.parse(f.storage.get('clairoPracticeSave')).resume.id, oldId);
+      assert.equal(f.state.saveConflictId, null);
+    }
+  }
+});

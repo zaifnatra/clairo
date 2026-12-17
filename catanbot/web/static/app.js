@@ -633,23 +633,25 @@
     try {
       let saved = null;
       try { saved = JSON.parse(localStorage.getItem("clairoPracticeSave") || "null"); } catch (_) {}
-      const sameGame = validPracticeReplay(saved?.resume) && saved.resume.id === snap.id
-        && saved.resume.seed === snap.resume.seed;
-      if (sameGame) {
-        const diverged = saved.resume.actions.some((index, position) =>
-          position < snap.resume.actions.length && index !== snap.resume.actions[position]);
-        const finishedElsewhere = saved.resume.resigned === true && snap.resume.resigned !== true;
-        if (diverged || finishedElsewhere) {
-          if (state.saveConflictId !== snap.id) {
-            state.saveConflictId = snap.id;
-            toast("Another tab changed this game. Reload or reset.", true);
-          }
-          return;
+      const savedValid = validPracticeReplay(saved?.resume);
+      const sameGame = savedValid && saved.resume.id === snap.id && saved.resume.seed === snap.resume.seed;
+      let restoringId = null;
+      try { restoringId = JSON.parse(state.pendingPracticeSave)?.resume?.id; } catch (_) {}
+      const continuation = state.snap?.id === snap.id || restoringId === snap.id;
+      const replacedElsewhere = savedValid && !sameGame && continuation;
+      const diverged = sameGame && saved.resume.actions.some((index, position) =>
+        position < snap.resume.actions.length && index !== snap.resume.actions[position]);
+      const finishedElsewhere = sameGame && saved.resume.resigned === true && snap.resume.resigned !== true;
+      if (replacedElsewhere || diverged || finishedElsewhere) {
+        if (state.saveConflictId !== snap.id) {
+          state.saveConflictId = snap.id;
+          toast("Another tab changed this game. Reload or reset.", true);
         }
-        // A slower tab should not replace the more advanced replay of this game.
-        if ((Number.isInteger(saved.revision) && saved.revision > snap.revision)
-          || saved.resume.actions.length > snap.resume.actions.length) return;
+        return;
       }
+      // A slower tab should not replace the more advanced replay of this game.
+      if (sameGame && ((Number.isInteger(saved.revision) && saved.revision > snap.revision)
+        || saved.resume.actions.length > snap.resume.actions.length)) return;
       localStorage.setItem("clairoPracticeSave", JSON.stringify({resume:snap.resume, revision:snap.revision,
         reviews:snap.coachReviews, events:snap.events}));
       state.saveConflictId = null;
