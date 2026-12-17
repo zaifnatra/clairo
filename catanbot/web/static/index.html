@@ -224,7 +224,7 @@
         <select class="hud-btn hud-select" id="presetSelect" aria-label="Bot search mode" title="Choose bot search engine">
           <option value="0">V5.3 Champion</option>
         </select>
-        <button class="hud-btn" id="costsBtn" type="button" title="Building costs"><svg><use href="#i-info"/></svg><span>Costs</span></button>
+        <button class="hud-btn" id="costsBtn" type="button" aria-controls="costsPopover" aria-expanded="false" title="Building costs"><svg><use href="#i-info"/></svg><span>Costs</span></button>
         <button class="hud-btn account-btn" id="accountBtn" type="button"><svg><use href="#i-user"/></svg><span id="accountBtnText">Sign in</span></button>
         <button class="hud-btn" id="newGameBtn" type="button">New game</button>
         <a class="hud-btn" id="trainingLink" href="/train">Practice</a>
@@ -237,10 +237,10 @@
         <b>Building Costs</b>
         <button class="icon-btn tiny" id="closeCostsBtn" type="button" aria-label="Close building costs"><svg><use href="#i-close"/></svg></button>
       </div>
-      <div class="costs-row"><span><svg><use href="#i-road"/></svg> Road <em>0 VP</em></span><div class="costs-icons"><i class="cd wood"></i><i class="cd brick"></i></div></div>
-      <div class="costs-row"><span><svg><use href="#i-house"/></svg> Settlement <em>1 VP</em></span><div class="costs-icons"><i class="cd wood"></i><i class="cd brick"></i><i class="cd sheep"></i><i class="cd wheat"></i></div></div>
-      <div class="costs-row"><span><svg><use href="#i-city"/></svg> City <em>2 VP</em></span><div class="costs-icons"><i class="cd wheat"></i><i class="cd wheat"></i><i class="cd ore"></i><i class="cd ore"></i><i class="cd ore"></i></div></div>
-      <div class="costs-row"><span><svg><use href="#i-card"/></svg> Dev Card <em>?</em></span><div class="costs-icons"><i class="cd sheep"></i><i class="cd wheat"></i><i class="cd ore"></i></div></div>
+      <div class="costs-row"><span><svg><use href="#i-road"/></svg> Road <em>0 VP</em></span><div class="costs-icons" role="img" aria-label="1 wood, 1 brick"><i class="cd wood"></i><i class="cd brick"></i></div></div>
+      <div class="costs-row"><span><svg><use href="#i-house"/></svg> Settlement <em>1 VP</em></span><div class="costs-icons" role="img" aria-label="1 wood, 1 brick, 1 sheep, 1 wheat"><i class="cd wood"></i><i class="cd brick"></i><i class="cd sheep"></i><i class="cd wheat"></i></div></div>
+      <div class="costs-row"><span><svg><use href="#i-city"/></svg> City <em>2 VP</em></span><div class="costs-icons" role="img" aria-label="2 wheat, 3 ore"><i class="cd wheat"></i><i class="cd wheat"></i><i class="cd ore"></i><i class="cd ore"></i><i class="cd ore"></i></div></div>
+      <div class="costs-row"><span><svg><use href="#i-card"/></svg> Dev Card <em>?</em></span><div class="costs-icons" role="img" aria-label="1 sheep, 1 wheat, 1 ore"><i class="cd sheep"></i><i class="cd wheat"></i><i class="cd ore"></i></div></div>
       <div class="costs-foot">15 VP to win · Discard &gt; 9 · Friendly Robber (≤2 VP) · Balanced Dice<br><b>Keys:</b> Space Roll/End · R/S/C Build · T Trade · D Dev · Esc Cancel</div>
     </aside>
 

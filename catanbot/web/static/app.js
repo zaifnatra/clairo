@@ -2742,6 +2742,16 @@
       .replaceAll('"', "&quot;").replaceAll("'", "&#039;");
   }
 
+  function setCostsOpen(open, restoreFocus = true) {
+    const popover = $("#costsPopover"), button = $("#costsBtn");
+    if (!popover || !button) return;
+    const wasOpen = !popover.classList.contains("hidden");
+    const focusedInside = popover.contains(document.activeElement);
+    popover.classList.toggle("hidden", !open);
+    button.setAttribute("aria-expanded", String(open));
+    if (wasOpen && !open && restoreFocus && focusedInside) button.focus();
+  }
+
   // ---------------------------------------------------------------- boot
 
   function bind() {
@@ -2797,12 +2807,13 @@
     $("#board").addEventListener("keydown", onBoardKeydown);
     if ($("#sidebarResignBtn")) $("#sidebarResignBtn").onclick = resignGame;
     if ($("#costsBtn") && $("#costsPopover")) {
-      $("#costsBtn").onclick = () => $("#costsPopover").classList.toggle("hidden");
-      if ($("#closeCostsBtn")) $("#closeCostsBtn").onclick = () => $("#costsPopover").classList.add("hidden");
+      setCostsOpen(!$("#costsPopover").classList.contains("hidden"), false);
+      $("#costsBtn").onclick = () => setCostsOpen($("#costsPopover").classList.contains("hidden"));
+      if ($("#closeCostsBtn")) $("#closeCostsBtn").onclick = () => setCostsOpen(false);
       document.addEventListener("pointerdown", (e) => {
         const pop = $("#costsPopover");
         if (!pop.classList.contains("hidden") && !pop.contains(e.target) && !$("#costsBtn").contains(e.target)) {
-          pop.classList.add("hidden");
+          setCostsOpen(false, false);
         }
       });
     }
@@ -2823,6 +2834,11 @@
       if ($("#reviewPane").open || $("#resetPane").open) return;
       if (handleModalKeyboard(event)) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.key === "Escape" && $("#costsPopover") && !$("#costsPopover").classList.contains("hidden")) {
+        event.preventDefault();
+        setCostsOpen(false);
+        return;
+      }
       const tag = (event.target && event.target.tagName) || "";
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       if ((event.key === " " || event.key === "Enter") && event.target.closest("button, a, summary, [role='button']")) return;
@@ -2835,10 +2851,6 @@
         for (const id of ["tradeModal", "pickerModal", "statsModal"]) {
           const m = $("#" + id);
           if (m && m.classList.contains("open")) { closeLegacyModal(m); handled = true; }
-        }
-        if ($("#costsPopover") && !$("#costsPopover").classList.contains("hidden")) {
-          $("#costsPopover").classList.add("hidden");
-          handled = true;
         }
         if (!handled && state.mode) {
           state.mode = null;

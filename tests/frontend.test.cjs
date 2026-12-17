@@ -961,3 +961,50 @@ test('ordinary startup preserves its existing focus behavior', async () => {
   assert.equal(await f.startMatch(), true);
   assert.equal(f.document.activeElement, f.document.body);
 });
+
+
+test('Costs toggle and keyboard Close/Escape sync disclosure state and return focus', () => {
+  const f = fixture(() => response(snapshot()));
+  const popover = f.node('#costsPopover'), button = f.node('#costsBtn'), close = f.node('#closeCostsBtn');
+  popover.classList.add('hidden');
+  popover.children = [close];
+  f.bind();
+  assert.equal(button.getAttribute('aria-expanded'), 'false');
+  button.focus();
+  button.onclick();
+  assert.equal(button.getAttribute('aria-expanded'), 'true');
+  assert.equal(popover.classList.contains('hidden'), false);
+  close.focus();
+  close.onclick();
+  assert.equal(button.getAttribute('aria-expanded'), 'false');
+  assert.equal(f.document.activeElement, button);
+  button.onclick();
+  close.focus();
+  const escape = boardEvent(close, 'Escape');
+  f.listeners.get('keydown')(escape);
+  assert.equal(escape.prevented, true);
+  assert.equal(popover.classList.contains('hidden'), true);
+  assert.equal(button.getAttribute('aria-expanded'), 'false');
+  assert.equal(f.document.activeElement, button);
+});
+
+test('Costs pointer dismissal preserves outside interaction focus', () => {
+  const f = fixture(() => response(snapshot()));
+  const popover = f.node('#costsPopover'), button = f.node('#costsBtn'), close = f.node('#closeCostsBtn'), outside = f.node('#outside');
+  popover.classList.add('hidden');
+  popover.children = [close];
+  f.bind();
+  button.onclick();
+  close.focus();
+  f.listeners.get('pointerdown')({ target: close });
+  assert.equal(popover.classList.contains('hidden'), false);
+  f.listeners.get('pointerdown')({ target: outside });
+  assert.equal(popover.classList.contains('hidden'), true);
+  assert.equal(button.getAttribute('aria-expanded'), 'false');
+  assert.equal(f.document.activeElement, close); // Pointer default will move focus; the handler must not steal it.
+  outside.focus();
+  button.onclick();
+  const escape = boardEvent(outside, 'Escape');
+  f.listeners.get('keydown')(escape);
+  assert.equal(f.document.activeElement, outside);
+});
