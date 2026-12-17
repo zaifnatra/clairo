@@ -657,10 +657,20 @@
   }
 
   function validSnapshot(snap) {
-    return snap && typeof snap.id === "string" && Number.isInteger(snap.revision) && snap.revision >= 0
+    const validCounts = (counts, limit, exact = false) => counts == null || Array.isArray(counts)
+      && (exact ? counts.length === limit : counts.length <= limit)
+      && counts.every(count => Number.isInteger(count) && count >= 0);
+    const validPlayer = player => player && typeof player === "object" && !Array.isArray(player)
+      && typeof player.isBot === "boolean"
+      && (player.isBot && player.color == null || ["red", "blue"].includes(player.color))
+      && validCounts(player.resources, 5, true) && validCounts(player.devCards, 5);
+    return Boolean(snap && typeof snap.id === "string" && Number.isInteger(snap.revision) && snap.revision >= 0
       && snap.turn && typeof snap.turn === "object" && snap.config && snap.board
       && Array.isArray(snap.board.tiles) && Array.isArray(snap.players) && snap.players.length === 2
-      && Array.isArray(snap.actions);
+      && snap.players.every(validPlayer) && snap.players.filter(player => player.isBot).length === 1
+      && (!snap.turn.over || snap.players.every(player => ["red", "blue"].includes(player.color)))
+      && Array.isArray(snap.actions) && snap.actions.every(action => action && typeof action === "object" && !Array.isArray(action)
+        && Number.isInteger(action.index) && action.index >= 0 && typeof action.type === "string" && action.type.length > 0));
   }
 
   function validPracticeReplay(record) {

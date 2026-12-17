@@ -1571,3 +1571,54 @@ test('failed automatic startup leaves absent, malformed, and unreadable saves un
     if (record !== null) assert.equal(f.storage.get('clairoPracticeSave'), record);
   }
 });
+
+
+test('malformed player and action responses cannot replace the game or save during Reset', async () => {
+  const id = 'c'.repeat(32), resume = { version: 1, id, seed: 123, actions: [] };
+  const human = { isBot: false, color: 'red', resources: [4, 4, 0, 0, 0] }, bot = { isBot: true, color: 'blue', resources: null, devCards: null };
+  const invalid = [
+    { players: [null, null] }, { players: [human, human] }, { players: [bot, bot] },
+    { players: [{ ...human, color: 'bad' }, bot] },
+    { players: [{ ...human, resources: 'cards' }, bot] },
+    { players: [{ ...human, resources: [0, -1, 0, 0, 0] }, bot] },
+    { players: [{ ...human, devCards: { knight: 1 } }, bot] },
+    { actions: [null] }, { actions: [{ index: '3', type: 'END_TURN' }] }, { actions: [{ index: 3 }] },
+  ];
+  for (const bad of invalid) {
+    const f = fixture(() => response(snapshot({ id, revision: 0, training: true, resume, ...bad })), { realHand: true });
+    const original = f.state.snap;
+    original.coachReviews = [decision()];
+    f.storage.set('clairoPracticeSave', 'original save');
+    f.node('#resetPane').showModal();
+    assert.equal(await f.startMatch({ fromReset: true }), false);
+    assert.equal(f.state.snap, original);
+    assert.equal(f.storage.get('clairoPracticeSave'), 'original save');
+    assert.equal(f.node('#resetPane').open, true);
+    assert.match(f.node('#resetError').textContent, /response was incomplete/);
+    assert.equal(f.state.starting, false);
+  }
+});
+
+test('malformed restore players preserve the replay and expose saved-game retry', async () => {
+  const id = 'd'.repeat(32), resume = { version: 1, id, seed: 123, actions: [0, 1] };
+  const saved = JSON.stringify({ resume, revision: 2, reviews: [], events: [] });
+  const f = fixture(() => response(snapshot({ id, revision: 2, training: true, resume, players: [null, null] })),
+    { realHand: true, realCoach: true });
+  f.state.snap = null;
+  f.storage.set('clairoPracticeSave', saved);
+  assert.equal(await f.restorePracticeGame(saved, true), false);
+  assert.equal(f.state.snap, null);
+  assert.equal(f.storage.get('clairoPracticeSave'), saved);
+  assert.equal(f.state.pendingPracticeSave, saved);
+  assert.match(f.node('#controlsPanel').innerHTML, /Retry saved game/);
+  assert.equal(f.state.starting, false);
+});
+
+test('compatible player snapshots allow hidden bot cards and optional development cards', () => {
+  const f = fixture(() => response(snapshot()));
+  const players = [{ isBot: false, color: 'red', resources: [4, 4, 0, 0, 0] },
+    { isBot: true, color: 'blue', resources: null, devCards: null }];
+  f.applySnapshot(snapshot({ revision: 2, players }));
+  assert.equal(f.state.snap.revision, 2);
+  assert.equal(f.state.snap.players[1].resources, null);
+});
