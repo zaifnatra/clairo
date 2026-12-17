@@ -6,12 +6,14 @@ The model is the only shared object, protected by a lock during inference.
 """
 from __future__ import annotations
 
+import logging
 import re
 import threading
 
 from .game import BotConfig, GameSession, parse_seed
 
 MAX_ACTIONS = 4096
+LOG = logging.getLogger(__name__)
 
 
 class DemoBusy(RuntimeError):
@@ -27,7 +29,8 @@ class DemoRuntime:
         self.lock = threading.Lock()
 
     def _record(self, value: object) -> dict:
-        if not isinstance(value, dict) or value.get("version") != 1:
+        if (not isinstance(value, dict) or type(value.get("version")) is not int
+                or value["version"] != 1):
             raise ValueError("unsupported practice save; start a new board")
         seed, actions, game_id = value.get("seed"), value.get("actions"), value.get("id")
         if type(seed) is not int or not 0 <= seed < 2**31:
@@ -47,9 +50,25 @@ class DemoRuntime:
         for _ in range(200):
             if session._engine_over() or session.game.current_player_index == session.human_seat:
                 return
+            if len(session.action_indices) >= MAX_ACTIONS:
+                raise ValueError("this practice game is too long; start a new board")
             action, _ = self.bot.choose(session.game)
             session._apply(action, actor="bot")
-        raise RuntimeError("the AI turn exceeded the demo limit")
+        if not session._engine_over() and session.game.current_player_index != session.human_seat:
+            raise RuntimeError("the AI turn exceeded the demo limit")
+
+    def _evaluation(self, session: GameSession, snapshot: dict) -> dict | None:
+        if snapshot["turn"]["over"]:
+            probability = float(bool(snapshot["turn"]["humanWon"]))
+        else:
+            try:
+                probability = self.bot.estimate_win(session.game, session.human_seat)
+            except Exception:
+                # An optional estimate must not turn a valid move into a failed
+                # request. It is computed once, after the AI reply, never during replay.
+                LOG.warning("Could not evaluate the practice position", exc_info=True)
+                return None
+        return dict(human=probability, revision=session.revision, source="Clairo")
 
     def call(self, path: str, body: dict) -> dict:
         if path == "/api/close":
@@ -98,6 +117,8 @@ class DemoRuntime:
                     raise ValueError("action index must be an integer")
                 session.act(index, revision=body["revision"], expected_type=body.get("expectedType"))
             elif path == "/api/discard":
+                if len(session.action_indices) >= MAX_ACTIONS - 200:
+                    raise ValueError("this practice game is too long; start a new board")
                 resources = body.get("resources")
                 if (not isinstance(resources, list) or len(resources) > 100
                         or any(r not in ("wood", "brick", "sheep", "wheat", "ore") for r in resources)):
@@ -109,6 +130,7 @@ class DemoRuntime:
                 raise ValueError("unsupported practice operation")
             self._settle(session)
             result = session.snapshot()
+            result["evaluation"] = self._evaluation(session, result)
             result["resume"] = dict(version=1, id=session.id, seed=seed,
                                     actions=list(session.action_indices), resigned=session.resigned)
             return result

@@ -12,6 +12,7 @@ import threading
 import time
 import traceback
 import uuid
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -104,8 +105,10 @@ def format_opening(opening: tuple[int, ...] | None) -> str | None:
 def parse_seed(text: str | int | None) -> int:
     if text in (None, ""):
         return random.SystemRandom().randrange(1, 1 << 31)
-    if isinstance(text, int):
+    if type(text) is int:
         return text
+    if not isinstance(text, str):
+        raise ValueError("seed must be an integer")
     try:
         return int(text)
     except ValueError as error:
@@ -309,6 +312,8 @@ class GameSession:
 
         if restore_actions is not None:
             for idx in restore_actions:
+                if self.game.winning_color is not None:
+                    raise ValueError("saved game contains moves after the game ended")
                 actions = list(self.game.playable_actions)
                 if not 0 <= idx < len(actions):
                     raise ValueError("saved game could not be replayed cleanly")
@@ -324,7 +329,11 @@ class GameSession:
                 self.action_indices.append(int(idx))
                 self.revision += 1
             self.events = list(restore_events or [])
+            if restore_resigned and self.game.winning_color is not None:
+                raise ValueError("saved resignation does not match the completed game")
             self.resigned = bool(restore_resigned)
+            if self.resigned:
+                self.revision += 1
             self.afk_forfeited = bool(
                 self.resigned
                 and any(
@@ -682,9 +691,25 @@ class GameSession:
                     raise ValueError("the game is over")
                 if self.game.current_player_index != self.human_seat:
                     raise ValueError("it is not your turn")
+                if not self.game.is_discarding:
+                    raise ValueError("there are no cards to discard now")
+                if not isinstance(resources, list) or any(
+                    not isinstance(r, str) or r not in ("wood", "brick", "sheep", "wheat", "ore")
+                    for r in resources
+                ):
+                    raise ValueError("resources must be a list of resource names")
+                required = int(self.game.remaining_discards(self.human_seat))
+                if len(resources) != required:
+                    raise ValueError(f"choose exactly {required} cards to discard")
+                available = dict(zip(("wood", "brick", "sheep", "wheat", "ore"),
+                                     self.game.player(self.human_seat).resources))
+                if any(count > available[resource] for resource, count in Counter(resources).items()):
+                    raise ValueError("you do not have those cards to discard")
+                # Validate the whole batch before applying any card. A rejected
+                # request must leave the live session and saved revision intact.
                 self.consecutive_timeouts = 0
                 for resource in resources:
-                    wanted = str(resource).upper()
+                    wanted = resource.upper()
                     actions = list(self.game.playable_actions)
                     matching = [(i, a) for i, a in enumerate(actions)
                                 if a.action_type == AT.DISCARD_RESOURCE and name(a.value) == wanted]
@@ -971,7 +996,7 @@ class GameSession:
             isBot=not mine,
             vp=int(state.actual_victory_points if (mine or reveal_all) else state.victory_points),
             publicVp=int(state.victory_points),
-            actualVp=int(state.actual_victory_points),
+            actualVp=int(state.actual_victory_points) if (mine or reveal_all) else None,
             resourceCount=sum(resources),
             resources=resources if mine else None,
             devCount=sum(dev),
@@ -1041,7 +1066,7 @@ class GameSession:
             discarding=bool(game.is_discarding),
             movingRobber=bool(game.is_moving_robber),
             roadBuilding=bool(game.is_road_building),
-            freeRoads=int(self.free_roads),
+            freeRoads=min(int(self.free_roads), int(game.player(current).roads_available)),
             remainingDiscards=remaining,
             hasRolled=bool(game.player(self.human_seat).has_rolled),
             over=over,

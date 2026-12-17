@@ -3,14 +3,21 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="description" content="Learn Catan by playing. Practice against Clairo, explore AI move suggestions, and review your decisions. Free, untimed 1v1 practice.">
-<meta property="og:title" content="Clairo — Learn Catan by playing">
-<meta property="og:description" content="An interactive Catan coach with AI move suggestions and decision reviews. Try the free practice room.">
+<meta name="description" content="Practice Catan against Clairo's AI. Get hints, review your moves, and restart any board. Free 1v1 practice, no sign-up.">
+<meta property="og:title" content="Clairo Catan Trainer">
+<meta property="og:description" content="Practice against AI, get hints, and review your moves. Built on Clairo by jho925.">
 <meta property="og:type" content="website">
-<title>Clairo</title>
+<meta property="og:url" content="https://clairo-trainer.vercel.app/train">
+<meta property="og:image" content="https://clairo-trainer.vercel.app/static/social-preview.jpg">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="720">
+<meta property="og:image:alt" content="The Clairo Catan trainer with a hex board, AI estimate, resource cards, and move controls.">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="https://clairo-trainer.vercel.app/train">
+<title>Clairo Catan Trainer</title>
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/style.css?v=trainer4">
-<link rel="stylesheet" href="/static/tabletop.css?v=2">
+<link rel="stylesheet" href="/static/tabletop.css?v=9">
 </head>
 <body>
 <svg class="defs" aria-hidden="true">
@@ -204,7 +211,7 @@
       <div class="turn-banner" id="turnPill">
         <div class="turn-banner-row">
           <span class="dot"></span>
-          <span id="turnPillText">Loading…</span>
+          <span id="turnPillText" role="status" aria-live="polite" aria-atomic="true">Loading…</span>
         </div>
         <div class="banner-clock hidden" id="clockBar">
           <span class="clock-label" id="clockLabel">Time</span>
@@ -214,10 +221,11 @@
       </div>
 
       <div class="top-actions">
+        <button class="hud-btn" id="intersectionIdsBtn" type="button" aria-pressed="false" aria-controls="board" aria-describedby="intersectionIdsHelp">Intersection IDs</button>
         <select class="hud-btn hud-select" id="presetSelect" aria-label="Bot search mode" title="Choose bot search engine">
           <option value="0">V5.3 Champion</option>
         </select>
-        <button class="hud-btn" id="costsBtn" type="button" title="Building costs"><svg><use href="#i-info"/></svg><span>Costs</span></button>
+        <button class="hud-btn" id="costsBtn" type="button" aria-controls="costsPopover" aria-expanded="false" title="Building costs"><svg><use href="#i-info"/></svg><span>Costs</span></button>
         <button class="hud-btn account-btn" id="accountBtn" type="button"><svg><use href="#i-user"/></svg><span id="accountBtnText">Sign in</span></button>
         <button class="hud-btn" id="newGameBtn" type="button">New game</button>
         <a class="hud-btn" id="trainingLink" href="/train">Practice</a>
@@ -230,17 +238,28 @@
         <b>Building Costs</b>
         <button class="icon-btn tiny" id="closeCostsBtn" type="button" aria-label="Close building costs"><svg><use href="#i-close"/></svg></button>
       </div>
-      <div class="costs-row"><span><svg><use href="#i-road"/></svg> Road <em>0 VP</em></span><div class="costs-icons"><i class="cd wood"></i><i class="cd brick"></i></div></div>
-      <div class="costs-row"><span><svg><use href="#i-house"/></svg> Settlement <em>1 VP</em></span><div class="costs-icons"><i class="cd wood"></i><i class="cd brick"></i><i class="cd sheep"></i><i class="cd wheat"></i></div></div>
-      <div class="costs-row"><span><svg><use href="#i-city"/></svg> City <em>2 VP</em></span><div class="costs-icons"><i class="cd wheat"></i><i class="cd wheat"></i><i class="cd ore"></i><i class="cd ore"></i><i class="cd ore"></i></div></div>
-      <div class="costs-row"><span><svg><use href="#i-card"/></svg> Dev Card <em>?</em></span><div class="costs-icons"><i class="cd sheep"></i><i class="cd wheat"></i><i class="cd ore"></i></div></div>
+      <div class="costs-row"><span><svg><use href="#i-road"/></svg> Road <em>0 VP</em></span><div class="costs-icons" role="img" aria-label="1 wood, 1 brick"><i class="cd wood"></i><i class="cd brick"></i></div></div>
+      <div class="costs-row"><span><svg><use href="#i-house"/></svg> Settlement <em>1 VP</em></span><div class="costs-icons" role="img" aria-label="1 wood, 1 brick, 1 sheep, 1 wheat"><i class="cd wood"></i><i class="cd brick"></i><i class="cd sheep"></i><i class="cd wheat"></i></div></div>
+      <div class="costs-row"><span><svg><use href="#i-city"/></svg> City <em>2 VP</em></span><div class="costs-icons" role="img" aria-label="2 wheat, 3 ore"><i class="cd wheat"></i><i class="cd wheat"></i><i class="cd ore"></i><i class="cd ore"></i><i class="cd ore"></i></div></div>
+      <div class="costs-row"><span><svg><use href="#i-card"/></svg> Dev Card <em>?</em></span><div class="costs-icons" role="img" aria-label="1 sheep, 1 wheat, 1 ore"><i class="cd sheep"></i><i class="cd wheat"></i><i class="cd ore"></i></div></div>
       <div class="costs-foot">15 VP to win · Discard &gt; 9 · Friendly Robber (≤2 VP) · Balanced Dice<br><b>Keys:</b> Space Roll/End · R/S/C Build · T Trade · D Dev · Esc Cancel</div>
     </aside>
 
     <!-- Centered ocean board -->
     <div class="board-stage" id="boardStage">
-      <svg id="board" role="img" aria-label="Game board"></svg>
-      <div class="toast" id="toast"></div>
+      <aside id="evaluationPanel" class="evaluation-panel" aria-label="Clairo win estimate">
+        <span class="evaluation-label">AI <span class="evaluation-label-detail">estimate</span></span>
+        <div id="evaluationTrack" class="evaluation-track" role="meter" aria-label="Your estimated chance of winning" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50">
+          <div id="evaluationHuman" class="evaluation-human"></div>
+          <span class="evaluation-midpoint"></span>
+        </div>
+        <span id="evaluationValue" class="evaluation-value">—</span>
+        <span class="evaluation-side">You</span>
+      </aside>
+      <span id="boardKeyboardHelp" class="board-keyboard-help">Use arrow keys to choose a spot, then Enter or Space to place.</span>
+      <svg id="board" role="group" aria-label="Game board" aria-describedby="boardKeyboardHelp"></svg>
+      <p id="intersectionIdsHelp" class="intersection-ids-help hidden">Corner IDs are trainer labels. Hex numbers are dice rolls.</p>
+      <div class="toast" id="toast" role="status" aria-live="polite" aria-atomic="true"></div>
     </div>
 
     <!-- Bottom floating Colonist.io Player Hand + Dice + Action Dock -->
@@ -262,7 +281,7 @@
         <button id="coachReviewTab" type="button" aria-haspopup="dialog" aria-controls="reviewPane">Decisions <span id="reviewCount">0</span></button>
       </div>
       <div id="coachContent" aria-live="polite"></div>
-      <p class="coach-footnote">Model preferences, not win odds.</p>
+      <p class="coach-footnote">Hint scores show move preference.<br>AI &amp; original app by <a href="https://github.com/jho925/clairo" target="_blank" rel="noopener">jho925</a>.</p>
     </section>
     <section class="sidebar-section players-section" id="playersPanel"></section>
     <section class="sidebar-section log-section">
@@ -275,18 +294,32 @@
   </aside>
 </div>
 
+<dialog id="resetPane" class="review-pane reset-pane" aria-labelledby="resetTitle" aria-describedby="resetHelp">
+  <header class="review-header">
+    <div><h2 id="resetTitle">Reset game</h2></div>
+    <div class="review-actions"><button id="resetClose" type="button">Close</button></div>
+  </header>
+  <p id="resetHelp" class="reset-help">Your current game and review will be replaced.</p>
+  <div class="reset-options">
+    <button id="restartBoardBtn" class="reset-option" type="button"><strong>Restart this board</strong><span>Same map, fresh game.</span></button>
+    <button id="freshBoardBtn" class="reset-option" type="button"><strong>New board</strong><span>New map, fresh game.</span></button>
+  </div>
+  <p id="resetError" class="reset-error" role="alert"></p>
+  <footer class="review-actions"><button id="resetCancel" type="button" autofocus>Cancel</button></footer>
+</dialog>
+
 <dialog id="reviewPane" class="review-pane" aria-labelledby="reviewTitle" aria-describedby="reviewHelp">
   <header class="review-header">
     <div><h2 id="reviewTitle">Decisions</h2><p id="reviewSummary"></p></div>
     <div class="review-actions"><button id="reviewDownload" type="button">Download</button><button id="reviewClose" type="button" autofocus>Close</button></div>
   </header>
-  <p id="reviewHelp">Expand a move to compare it with Clairo.</p>
+  <p id="reviewHelp">Expand a move to compare it with Clairo. # IDs refer to board corners. <button type="button" id="reviewShowIds">Show IDs on board</button></p>
   <div id="reviewList" class="review-list"></div>
   <footer class="review-footer">Model preferences, not accuracy scores. Forced moves are omitted.</footer>
 </dialog>
 
 <!-- Modals (all IDs preserved for full API & test compatibility) -->
-<div class="modal auth-modal" id="authModal">
+<div class="modal auth-modal" id="authModal" role="dialog" aria-modal="true" aria-labelledby="authHeading" tabindex="-1">
   <div class="modal-card auth-card">
     <div class="modal-head">
       <h2 id="authHeading">Sign in</h2>
@@ -313,7 +346,7 @@
   </div>
 </div>
 
-<div class="modal stats-modal" id="statsModal">
+<div class="modal stats-modal" id="statsModal" role="dialog" aria-modal="true" aria-labelledby="statsUsername" tabindex="-1">
   <div class="modal-card stats-card">
     <div class="modal-head">
       <h2 id="statsUsername">Record</h2>
@@ -329,16 +362,16 @@
   </div>
 </div>
 
-<div class="modal" id="discardModal">
+<div class="modal" id="discardModal" role="dialog" aria-modal="true" aria-labelledby="discardTitle" tabindex="-1">
   <div class="modal-card narrow">
-    <div class="modal-head"><h2>Discard cards</h2><button class="icon-btn" data-close="discardModal" aria-label="Close"><svg><use href="#i-close"/></svg></button></div>
+    <div class="modal-head"><h2 id="discardTitle">Discard cards</h2><button class="icon-btn" data-close="discardModal" aria-label="Close"><svg><use href="#i-close"/></svg></button></div>
     <p class="muted" id="discardHint"></p>
     <div class="resource-picker" id="discardCards"></div>
     <div class="modal-actions"><span id="discardCount" class="muted"></span><button class="primary" id="discardBtn" disabled>Discard</button></div>
   </div>
 </div>
 
-<div class="modal" id="pickerModal">
+<div class="modal" id="pickerModal" role="dialog" aria-modal="true" aria-labelledby="pickerTitle" tabindex="-1">
   <div class="modal-card narrow">
     <div class="modal-head"><h2 id="pickerTitle">Choose</h2><button class="icon-btn" data-close="pickerModal" aria-label="Close"><svg><use href="#i-close"/></svg></button></div>
     <p class="muted" id="pickerHint"></p>
@@ -346,15 +379,15 @@
   </div>
 </div>
 
-<div class="modal" id="tradeModal">
+<div class="modal" id="tradeModal" role="dialog" aria-modal="true" aria-labelledby="tradeTitle" tabindex="-1">
   <div class="modal-card trade-card">
-    <div class="modal-head"><h2>Trade with the bank</h2><button class="icon-btn" data-close="tradeModal" aria-label="Close"><svg><use href="#i-close"/></svg></button></div>
+    <div class="modal-head"><h2 id="tradeTitle">Trade with the bank</h2><button class="icon-btn" data-close="tradeModal" aria-label="Close"><svg><use href="#i-close"/></svg></button></div>
     <p class="muted">Ports lower the rate. Pick what you want to receive.</p>
     <div id="tradeBody"></div>
   </div>
 </div>
 
-<div class="modal winner-modal" id="winnerModal">
+<div class="modal winner-modal" id="winnerModal" role="dialog" aria-modal="true" aria-labelledby="winnerTitle" tabindex="-1">
   <div class="modal-card winner-card">
     <h1 id="winnerTitle">You win</h1>
     <p class="muted winner-sub" id="winnerSub"></p>
@@ -369,6 +402,6 @@
   </div>
 </div>
 
-<script src="/static/app.js?v=trainer4"></script>
+<script src="/static/app.js?v=trainer9"></script>
 </body>
 </html>

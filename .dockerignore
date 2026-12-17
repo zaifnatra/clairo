@@ -10,6 +10,7 @@
 !tests/**
 !LICENSE
 !README.md
+!CREDITS.md
 **/__pycache__/
 **/*.pyc
 **/build/

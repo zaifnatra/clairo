@@ -49,6 +49,8 @@
     winnerId: null,
     lastRevision: -1,
     board: null,
+    showIntersectionIds: false,
+    boardFocusPending: false,
     timerKind: null,
     timerEndsAt: 0,
     timerTotal: 0,
@@ -59,10 +61,16 @@
     selectedPreset: 0,
     coach: null,
     coachLoading: false,
+    coachRequestToken: null,
     coachError: "",
     coachHighlight: null,
     stateless: false,
+    configLoaded: false,
     startupError: "",
+    saveConflictId: null,
+    practiceSaveError: "",
+    pendingPracticeSave: null,
+    pendingPracticeStateless: false,
   };
 
   // ---------------------------------------------------------------- fetch/poll
@@ -77,11 +85,24 @@
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     };
-    const response = await fetch(path, init);
-    let data = null;
-    try { data = await response.json(); } catch (_) {}
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 45000);
+    let response, data = null;
+    try {
+      response = await fetch(path, { ...init, signal: controller.signal });
+      try { data = await response.json(); }
+      catch (error) { if (error.name === "AbortError") throw error; }
+    } catch (error) {
+      if (error.name === "AbortError") throw new Error("The game server took too long. Please try again.");
+      throw error;
+    } finally {
+      clearTimeout(timeout);
+    }
     if (!response.ok || (data && data.error && response.status >= 400)) {
       throw new Error((data && data.error) || `${response.status} ${response.statusText}`);
+    }
+    if (!data || typeof data !== "object" || Array.isArray(data)) {
+      throw new Error("The game server returned an invalid response. Please try again.");
     }
     return data;
   }
@@ -97,14 +118,31 @@
 
   function gameId() { return state.snap && state.snap.id; }
 
+  function refreshInteractivePanels() {
+    syncResetControls();
+    if (!state.snap) { renderCoach(); return; }
+    renderControls();
+    renderHand();
+    renderDice();
+    renderTurnPill();
+    renderEvaluation();
+    renderCoach();
+  }
+
   async function sendAction(index, clearMode = true, expectedType = null) {
-    if (state.busy || !state.snap) return;
+    if (state.busy || state.starting || !state.snap || !state.snap.turn.humanTurn || state.snap.turn.over) return;
     const rev = state.snap.revision;
     const matched = (state.snap.actions || []).find((a) => a.index === index);
-    const expType = expectedType || (matched ? matched.type : null);
+    if (!matched) return;
+    const expType = expectedType || matched.type;
+    const focusContainer = [$("#handPanel"), $("#controlsPanel")].find(panel => panel.contains(document.activeElement));
+    const actionFocus = focusContainer && capturePickerFocus(focusContainer);
     state.busy = true;
+    renderTurnPill();
     renderControls();
     renderDice();
+    renderHand();
+    renderCoach();
     try {
       const payload = { game: gameId(), index, revision: rev };
       if (expType) payload.expectedType = expType;
@@ -115,13 +153,28 @@
       toast(error.message, true);
     } finally {
       state.busy = false;
-      renderControls();
-      renderDice();
+      refreshInteractivePanels();
+      if (actionFocus && (!document.activeElement || document.activeElement === document.body || document.activeElement.isConnected === false)) {
+        const turn = state.snap?.turn;
+        const placement = ["PLAY_KNIGHT_CARD", "PLAY_ROAD_BUILDING"].includes(expType)
+          && turn?.humanTurn && !turn.over && (turn.movingRobber || turn.roadBuilding);
+        const targets = placement ? [...$("#board").querySelectorAll("[data-kind]")] : [];
+        if (targets.length) {
+          state.boardFocusPending = false;
+          focusBoardTarget(targets.find(target => target.tabIndex === 0) || targets[0], targets);
+        } else {
+          restorePickerFocus(focusContainer, actionFocus);
+          if (!document.activeElement || document.activeElement === document.body || document.activeElement.isConnected === false) {
+            const next = modalFocusTargets($("#controlsPanel"))[0] || $("#newGameBtn");
+            if (usableFocusTarget(next)) next.focus();
+          }
+        }
+      }
     }
   }
 
   async function resignGame() {
-    if (state.busy || !state.snap || state.snap.turn.over) return;
+    if (state.busy || state.starting || !state.snap || state.snap.turn.over) return;
     const match = state.snap.match || {};
     const msg = TRAINING ? "Finish this practice game? You can still review and download your decisions."
       : match.paired && match.leg === 1
@@ -129,6 +182,7 @@
       : "Resign this game? This counts as a loss.";
     if (!window.confirm(msg)) return;
     state.busy = true;
+    renderTurnPill();
     try {
       const snap = await api("/api/resign", { game: gameId() });
       applySnapshot(snap);
@@ -136,7 +190,7 @@
       toast(error.message, true);
     } finally {
       state.busy = false;
-      renderControls();
+      refreshInteractivePanels();
     }
   }
 
@@ -186,7 +240,7 @@
   function openAuthModal(mode = "login") {
     setAuthMode(mode);
     $("#authError").textContent = "";
-    $("#authModal").classList.add("open");
+    openLegacyModal("authModal");
     setTimeout(() => $("#authUsername").focus(), 40);
   }
 
@@ -205,7 +259,7 @@
       state.user = data.user;
       state.stats = data.stats;
       $("#authPassword").value = "";
-      $("#authModal").classList.remove("open");
+      closeLegacyModal($("#authModal"));
       renderAccountUI();
       await resumeOrStartMatch();
     } catch (error) {
@@ -236,7 +290,7 @@
     if (!state.user) return openAuthModal("login");
     await refreshMe();
     renderStatsModal();
-    $("#statsModal").classList.add("open");
+    openLegacyModal("statsModal");
   }
 
   function renderStatsModal() {
@@ -325,6 +379,7 @@
   async function loadConfig() {
     try {
       const cfg = await api("/api/config");
+      state.configLoaded = true;
       state.stateless = Boolean(cfg.stateless);
       state.presets = Array.isArray(cfg.presets) ? cfg.presets : [];
       renderPresetSelect();
@@ -357,6 +412,8 @@
   // ---------------------------------------------------------------- match lifecycle
 
   function showLoadingBoard(message = "Setting up match…") {
+    $("#turnPill").classList.remove("human", "bot", "over");
+    document.body.classList.remove("your-turn");
     $("#turnPillText").textContent = message;
     $("#promptPanel").innerHTML = `
       <div class="prompt-top">
@@ -398,20 +455,29 @@
       // Fall through to starting a new match if restore fails.
     } finally {
       state.starting = false;
+      refreshInteractivePanels();
     }
     await startMatch();
   }
 
-  async function startMatch() {
-    if (state.starting) return;
+  async function startMatch(options = {}) {
+    if (state.starting || state.busy) return false;
     if (!state.user && !TRAINING) return openAuthModal("login");
     state.starting = true;
     const oldId = gameId();
+    const previous = state.snap;
+    const fromReset = options.fromReset === true;
+    let restoreOwnsLifecycle = false;
     state.startupError = "";
-    closeAllModals();
-    showLoadingBoard("Dealing board…");
+    state.practiceSaveError = "";
+    syncResetControls();
+    if (!fromReset) {
+      closeAllModals();
+      showLoadingBoard("Dealing board…");
+    }
     try {
       const payload = TRAINING ? { training: true } : { paired: true };
+      if (TRAINING && Number.isInteger(options.seed)) payload.seed = options.seed;
       const preset = activePreset();
       if (preset) {
         payload.search = preset.search;
@@ -419,28 +485,114 @@
       }
       if (oldId) payload.reuseBotFrom = oldId;
       const snap = await api("/api/new", payload);
+      if (!validSnapshot(snap)) throw new Error("The game response was incomplete. Try again.");
+      const publicReplay = publicReplayForSnapshot(snap);
+      if (TRAINING && publicReplay && !fromReset && !previous) {
+        let appearedSave = null, appearedRecord = null;
+        try { appearedSave = localStorage.getItem("clairoPracticeSave"); } catch (_) {}
+        try { appearedRecord = JSON.parse(appearedSave); } catch (_) {}
+        if (appearedSave && (!validPracticeReplay(appearedRecord?.resume)
+          || appearedRecord.resume.id !== snap.id || appearedRecord.resume.seed !== snap.resume.seed
+          || appearedRecord.resume.actions.length > snap.resume.actions.length)) {
+          // Another tab saved during the request; load it instead of replacing it.
+          restoreOwnsLifecycle = true;
+          state.starting = false;
+          return await restorePracticeGame(appearedSave, true);
+        }
+      }
       state.pendingMatch = null;
       state.winnerId = null;
       state.mode = null;
       state.discardNeed = -1;
       state.discardSelected = {};
+      closeAllModals();
+      applySnapshot(snap);
+      state.pendingPracticeSave = null;
+      state.pendingPracticeStateless = false;
+      state.startupError = "";
+      if (TRAINING && !state.stateless) {
+        try { localStorage.setItem("clairoPractice", snap.id); }
+        catch (_) { state.practiceSaveError = "Browser saving is unavailable. Download your decisions before leaving."; toast(state.practiceSaveError, true); }
+      }
       if (oldId && oldId !== snap.id) {
         api("/api/close", { game: oldId }).catch(() => {});
       }
-      applySnapshot(snap);
-      if (TRAINING) localStorage.setItem("clairoPractice", snap.id);
-      toast(TRAINING ? "Place your first settlement." : "Game 1 of 2 — you play Red and go first.");
+      toast(TRAINING ? state.practiceSaveError || "Board ready." : "Game 1 of 2 — you play Red and go first.", TRAINING && Boolean(state.practiceSaveError));
+      return true;
     } catch (error) {
-      toast(error.message, true);
+      if (TRAINING && !fromReset && !previous) {
+        let appearedSave = null, appearedRecord = null;
+        try { appearedSave = localStorage.getItem("clairoPracticeSave"); appearedRecord = JSON.parse(appearedSave); } catch (_) {}
+        if (validPracticeReplay(appearedRecord?.resume)) {
+          restoreOwnsLifecycle = true;
+          state.starting = false;
+          return await restorePracticeGame(appearedSave, true);
+        }
+      }
       state.startupError = error.message;
-      $("#turnPillText").textContent = "Could not start match";
+      if (previous) renderAll();
+      else $("#turnPillText").textContent = "Could not start match";
+      if (fromReset) $("#resetError").textContent = `Couldn't reset. ${error.message}`;
+      else toast(error.message, true);
+      return false;
     } finally {
-      state.starting = false;
-      renderCoach();
+      if (!restoreOwnsLifecycle) {
+        state.starting = false;
+        // Snapshots render while starting is true; refresh their interactive state.
+        refreshInteractivePanels();
+        if (fromReset && state.startupError && $("#resetPane").open) {
+          $(Number.isInteger(options.seed) ? "#restartBoardBtn" : "#freshBoardBtn").focus();
+        } else if (fromReset && !state.startupError && (!document.activeElement || document.activeElement === document.body || document.activeElement.isConnected === false)) {
+          const targets = state.snap?.turn.initial ? [...$("#board").querySelectorAll("[data-kind]")].filter(usableFocusTarget) : [];
+          if (targets.length) focusBoardTarget(targets[0], targets);
+          else restoreControlFocus(null);
+        }
+      }
     }
   }
 
+  function resetBoardSeed() {
+    const current = state.snap?.config?.seed;
+    if (Number.isInteger(current) && current >= 0 && current < 2 ** 31) return current;
+    try {
+      const replay = JSON.parse(state.pendingPracticeSave)?.resume;
+      if (validPracticeReplay(replay)) return replay.seed;
+    } catch (_) {}
+    return null;
+  }
+
+  function syncResetControls() {
+    const disabled = state.starting || state.busy;
+    $("#newGameBtn").disabled = disabled;
+    const sameBoard = resetBoardSeed() !== null;
+    $("#restartBoardBtn").hidden = !sameBoard;
+    $("#restartBoardBtn").disabled = disabled || !sameBoard;
+    $("#freshBoardBtn").disabled = disabled;
+    $("#resetClose").disabled = state.starting;
+    $("#resetCancel").disabled = state.starting;
+    $("#resetPane").setAttribute("aria-busy", String(state.starting));
+    $("#resetTitle").textContent = state.starting ? "Resetting game…" : "Reset game";
+  }
+
+  function closeResetPane() {
+    if (!state.starting && $("#resetPane").open) $("#resetPane").close();
+  }
+
+  function openResetPane() {
+    if (state.starting || state.busy) return;
+    resetOpener = document.activeElement;
+    closeAllModals();
+    $("#resetError").textContent = "";
+    $("#resetHelp").textContent = state.snap || state.pendingPracticeSave != null
+      ? "Your game and review will be replaced."
+      : "Start a fresh practice game.";
+    syncResetControls();
+    $("#resetPane").showModal();
+  }
+
   async function requestNewMatch() {
+    if (state.starting || state.busy) return;
+    if (TRAINING) return openResetPane();
     if (!state.user && !TRAINING) return openAuthModal("login");
     if (state.snap && !state.snap.turn.over) {
       if (!window.confirm("Start a new match? The current unfinished game will not be recorded.")) {
@@ -457,6 +609,7 @@
   async function playNextLeg({ game = null, matchId = null } = {}) {
     if (state.busy || state.starting) return;
     state.busy = true;
+    renderTurnPill();
     const btn = $("#nextLegBtn");
     const prevText = btn ? btn.textContent : "";
     if (btn) {
@@ -481,6 +634,7 @@
       toast(error.message, true);
     } finally {
       state.busy = false;
+      refreshInteractivePanels();
       if (btn) {
         btn.disabled = false;
         btn.textContent = prevText || "Play Game 2 (Flipped)";
@@ -503,20 +657,111 @@
     }
   }
 
+  function validSnapshot(snap) {
+    const validCounts = (counts, limit, exact = false) => counts == null || Array.isArray(counts)
+      && (exact ? counts.length === limit : counts.length <= limit)
+      && counts.every(count => Number.isInteger(count) && count >= 0);
+    const validPlayer = player => player && typeof player === "object" && !Array.isArray(player)
+      && typeof player.isBot === "boolean"
+      && (player.isBot && player.color == null || ["red", "blue"].includes(player.color))
+      && validCounts(player.resources, 5, true) && validCounts(player.devCards, 5);
+    return Boolean(snap && typeof snap.id === "string" && Number.isInteger(snap.revision) && snap.revision >= 0
+      && snap.turn && typeof snap.turn === "object" && snap.config && snap.board
+      && Array.isArray(snap.board.tiles) && Array.isArray(snap.players) && snap.players.length === 2
+      && snap.players.every(validPlayer) && snap.players.filter(player => player.isBot).length === 1
+      && (!snap.turn.over || snap.players.every(player => ["red", "blue"].includes(player.color)))
+      && Array.isArray(snap.actions) && snap.actions.every(action => action && typeof action === "object" && !Array.isArray(action)
+        && Number.isInteger(action.index) && action.index >= 0 && typeof action.type === "string" && action.type.length > 0));
+  }
+
+  function validPracticeReplay(record) {
+    return Boolean(record && typeof record === "object" && record.version === 1
+      && typeof record.id === "string" && /^[a-f0-9]{32}$/.test(record.id)
+      && Number.isInteger(record.seed) && record.seed >= 0 && record.seed < 2 ** 31
+      && Array.isArray(record.actions) && record.actions.length <= 4096
+      && record.actions.every(index => Number.isInteger(index) && index >= 0 && index < 1000)
+      && (record.resigned === undefined || typeof record.resigned === "boolean"));
+  }
+
+  function savePracticeSnapshot(snap) {
+    try {
+      let saved = null;
+      try { saved = JSON.parse(localStorage.getItem("clairoPracticeSave") || "null"); } catch (_) {}
+      const savedValid = validPracticeReplay(saved?.resume);
+      const sameGame = savedValid && saved.resume.id === snap.id && saved.resume.seed === snap.resume.seed;
+      let restoringId = null;
+      try { restoringId = JSON.parse(state.pendingPracticeSave)?.resume?.id; } catch (_) {}
+      const continuation = state.snap?.id === snap.id || restoringId === snap.id;
+      const replacedElsewhere = savedValid && !sameGame && continuation;
+      const diverged = sameGame && saved.resume.actions.some((index, position) =>
+        position < snap.resume.actions.length && index !== snap.resume.actions[position]);
+      const finishedElsewhere = sameGame && saved.resume.resigned === true && snap.resume.resigned !== true;
+      if (replacedElsewhere || diverged || finishedElsewhere) {
+        if (state.saveConflictId !== snap.id) {
+          state.saveConflictId = snap.id;
+          toast("Another tab changed this game. Reload or reset.", true);
+        }
+        return;
+      }
+      // A slower tab should not replace the more advanced replay of this game.
+      if (sameGame && ((Number.isInteger(saved.revision) && saved.revision > snap.revision)
+        || saved.resume.actions.length > snap.resume.actions.length)) return;
+      localStorage.setItem("clairoPracticeSave", JSON.stringify({resume:snap.resume, revision:snap.revision,
+        reviews:snap.coachReviews, events:snap.events}));
+      state.saveConflictId = null;
+      state.practiceSaveError = "";
+    } catch (_) { state.practiceSaveError = "Browser saving is unavailable. Download your decisions before leaving."; toast(state.practiceSaveError, true); }
+  }
+
+  function savedReviews(value, maxRevision = Infinity) {
+    const validMove = move => move && typeof move === "object" && typeof move.label === "string"
+      && typeof move.type === "string" && Number.isFinite(move.preference) && move.preference >= 0 && move.preference <= 1
+      && Number.isInteger(move.rank) && move.rank > 0;
+    return Array.isArray(value) ? value.filter(review => review && Number.isInteger(review.revision) && review.revision >= 0 && review.revision <= maxRevision
+      && Number.isInteger(review.turn) && review.turn > 0 && typeof review.matched === "boolean"
+      && validMove(review.chosen) && validMove(review.recommended)).slice(-4096) : [];
+  }
+
+  function savedEvents(value) {
+    return Array.isArray(value) ? value.filter(event => event && typeof event.text === "string"
+      && typeof event.actor === "string").slice(-90) : [];
+  }
+
+  function syncTrainingLink() {
+    if (!TRAINING) return;
+    const link = $("#trainingLink");
+    link.textContent = state.stateless ? "Source code" : "Play a match";
+    link.href = state.stateless ? "https://github.com/zaifnatra/clairo" : "/";
+    link.target = state.stateless ? "_blank" : "";
+    link.rel = state.stateless ? "noopener" : "";
+  }
+
+  function publicReplayForSnapshot(snap) {
+    const publicReplay = validPracticeReplay(snap.resume) && snap.resume.id === snap.id;
+    if ((snap.resume != null || state.stateless) && !publicReplay) throw new Error("The practice replay was invalid. Try again.");
+    return publicReplay;
+  }
+
   function applySnapshot(snap) {
-    if (!snap) return;
+    if (!validSnapshot(snap)) throw new Error("The game response was incomplete. Try again.");
+    if (state.snap?.id === snap.id && snap.revision < state.snap.revision) return;
+    const publicReplay = publicReplayForSnapshot(snap);
+    if (publicReplay) state.stateless = true;
+    else if (!state.configLoaded && snap.training) state.stateless = false;
+    syncTrainingLink();
     if (state.stateless && snap.resume) {
       const previous = state.snap?.id === snap.id ? state.snap : null;
-      const reviews = new Map((previous?.coachReviews || []).map(r => [r.revision, r]));
-      for (const review of snap.coachReviews || []) reviews.set(review.revision, review);
+      const reviews = new Map(savedReviews(previous?.coachReviews, snap.revision).map(r => [r.revision, r]));
+      for (const review of savedReviews(snap.coachReviews, snap.revision)) reviews.set(review.revision, review);
       snap.coachReviews = [...reviews.values()].sort((a, b) => a.revision - b.revision);
-      snap.events = [...(previous?.events || []), ...(snap.events || [])].slice(-90);
-      try {
-        localStorage.setItem("clairoPracticeSave", JSON.stringify({resume:snap.resume, reviews:snap.coachReviews, events:snap.events}));
-      } catch (_) { toast("Browser saving is unavailable. Download your decision journal before leaving.", true); }
+      snap.events = previous?.revision === snap.revision ? savedEvents(previous.events)
+        : [...savedEvents(previous?.events), ...savedEvents(snap.events)].slice(-90);
+      savePracticeSnapshot(snap);
     }
     const changed = !state.snap || state.snap.id !== snap.id || state.snap.revision !== snap.revision;
     if (changed) {
+      state.coachRequestToken = null;
+      state.coachLoading = false;
       state.coach = null;
       state.coachHighlight = null;
       state.coachError = "";
@@ -540,8 +785,8 @@
     state.timerExpiredRev = -1;
     if (!snap.turn.humanTurn || snap.turn.over) {
       state.mode = null;
-      $("#tradeModal").classList.remove("open");
-      $("#pickerModal").classList.remove("open");
+      closeLegacyModal($("#tradeModal"));
+      closeLegacyModal($("#pickerModal"));
     }
     renderAll();
   }
@@ -549,10 +794,13 @@
   async function poll() {
     if (state.stateless) return;
     if (!state.snap || state.snap.turn.over || state.busy || state.starting || $("#authModal").classList.contains("open")) return;
+    const id = gameId(), revision = state.snap.revision;
     try {
-      const snap = await api(`/api/state?game=${encodeURIComponent(state.snap.id)}`);
+      const snap = await api(`/api/state?game=${encodeURIComponent(id)}`);
+      if (gameId() !== id || state.snap.revision !== revision || state.busy || state.starting) return;
       applySnapshot(snap);
     } catch (error) {
+      if (gameId() !== id || state.snap.revision !== revision || state.busy || state.starting) return;
       if (/gone away|404/.test(error.message)) {
         state.snap = null;
         if (TRAINING) startMatch();
@@ -660,7 +908,7 @@
   function renderLogCards(cards) {
     if (!Array.isArray(cards) || !cards.length) return "";
     return `<span class="log-cards">${cards.map((res) => {
-      const palette = RES[res];
+      const palette = RESOURCES.includes(res) ? RES[res] : null;
       if (!palette) return "";
       return `<span class="log-card" style="background:${palette.lo}" title="${palette.name}"><svg><use href="#${palette.icon}"/></svg></span>`;
     }).join("")}</span>`;
@@ -686,7 +934,7 @@
       } else if (event.cards) {
         body += ` ${renderLogCards(event.cards)}`;
       }
-      return `<div class="log-row"><span class="log-mark ${cls}">${escapeHtml(mark)}</span><span class="log-text">${body}</span></div>`;
+      return `<div class="log-row"><span class="log-mark ${escapeHtml(cls)}">${escapeHtml(mark)}</span><span class="log-text">${body}</span></div>`;
     }).join("");
     log.scrollTop = log.scrollHeight;
   }
@@ -794,6 +1042,8 @@
     const geo = computeBoard(board);
     state.board = geo;
     const svg = $("#board");
+    const restoreFocus = svg.contains(document.activeElement);
+    const focusedKey = restoreFocus ? boardTargetKey(document.activeElement.closest("[data-kind]")) : "";
     svg.setAttribute("viewBox", `${geo.minX} ${geo.minY} ${geo.width} ${geo.height}`);
     svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
     svg.innerHTML = "";
@@ -900,7 +1150,6 @@
 
     // Colonist.io Twin-Pier Ports connecting directly to the exact 2 coastal vertices
     for (const port of geo.ports) {
-      const palette = port.resource ? RES[port.resource] : RES.ore;
       const group = svgElement("g", { class: "port" });
       for (const v of [port.a, port.b]) {
         group.append(svgElement("line", {
@@ -923,12 +1172,17 @@
       coin.append(svgElement("circle", { class: "port-shadow", cx: 0, cy: .05, r: .42 }));
       coin.append(svgElement("circle", { class: "port-outer", cx: 0, cy: 0, r: .41 }));
       coin.append(svgElement("circle", { class: "port-rim", cx: 0, cy: 0, r: .36 }));
-      const iconSize = .34;
-      coin.append(svgElement("use", {
-        href: port.resource ? `#${palette.icon}` : "#i-port",
-        x: round(-iconSize / 2), y: -.30, width: iconSize, height: iconSize,
-        style: `color:${port.resource ? palette.lo : "#5a452a"}`,
-      }));
+      const label = svgElement("text", {
+        class: port.resource ? "port-label" : "port-label port-any",
+        x: 0, y: port.resource ? -7 : 0, transform: "scale(0.01)",
+      });
+      label.textContent = port.resource ? RES[port.resource].name.toUpperCase() : "?";
+      coin.append(label);
+      const title = svgElement("title");
+      title.textContent = port.resource
+        ? `Trade ${port.rate} ${RES[port.resource].name.toLowerCase()} for 1 resource`
+        : `Trade ${port.rate} of any one resource for 1 resource`;
+      group.append(title);
       const text = svgElement("text", { x: 0, y: 24, transform: "scale(0.01)" });
       text.textContent = `${port.rate}:1`;
       coin.append(text);
@@ -1025,11 +1279,13 @@
       if (!point) continue;
       const group = svgElement("g", { class: "legal-node" });
       const r = showCities ? .19 : .145;
+      group.append(svgElement("circle", { class: "placement-ring", cx: round(point.x), cy: round(point.y), r: r + .07 }));
       group.append(svgElement("circle", { class: "halo-outer", cx: round(point.x), cy: round(point.y), r }));
       group.append(svgElement("circle", { class: "halo-core", cx: round(point.x), cy: round(point.y), r: round(r * .56) }));
       group.append(svgElement("circle", {
         class: "hit hit-node", cx: round(point.x), cy: round(point.y), r: .28,
-        "data-kind": "node", "data-node": node,
+        "data-kind": "node", "data-node": node, role: "button", tabindex: "-1",
+        "aria-label": `${showCities ? "Upgrade settlement" : "Place settlement"} at intersection ${node}`,
       }));
       hitLayer.append(group);
     }
@@ -1049,7 +1305,8 @@
         group.append(svgElement("line", {
           class: "hit hit-edge", x1: round(line.a.x), y1: round(line.a.y),
           x2: round(line.b.x), y2: round(line.b.y),
-          "data-kind": "edge", "data-edge": `${edge[0]}-${edge[1]}`,
+          "data-kind": "edge", "data-edge": `${edge[0]}-${edge[1]}`, role: "button", tabindex: "-1",
+          "aria-label": `Place road between intersections ${edge[0]} and ${edge[1]}`,
         }));
         hitLayer.append(group);
       }
@@ -1080,7 +1337,8 @@
         const selfOnly = touchesHuman && !canSteal;
         const group = svgElement("g", {
           class: `hit robber-target${canSteal ? " steal" : selfOnly ? " self-block" : ""}`,
-          "data-kind": "hex",
+          "data-kind": "hex", role: "button", tabindex: "-1",
+          "aria-label": `Move robber to ${entry.tile.number || "desert"} ${entry.tile.resource || ""} at ${target.coordinate.join(", ")}`,
           "data-key": key,
           "data-index": target.victimIndex ?? target.noVictimIndex,
         });
@@ -1112,33 +1370,69 @@
 
     svg.append(coastLayer, portLayer, tileLayer, numberLayer, roadLayer, buildingLayer, robberLayer, hitLayer);
     renderCoachHighlight(svg, geo);
+    renderIntersectionIds(svg, geo);
+    syncBoardTargetFocus(svg, focusedKey, restoreFocus);
+  }
+
+  function renderIntersectionIds(svg, geo) {
+    if (!state.showIntersectionIds) return;
+    const layer = svgElement("g", { class: "intersection-ids", "pointer-events": "none", "aria-hidden": "true" });
+    for (const [id, point] of geo.nodes) {
+      const label = svgElement("g", { class: "intersection-id", "data-intersection-id": id,
+        transform: `translate(${round(point.x)} ${round(point.y - .35)})` });
+      label.append(svgElement("rect", { x: -.29, y: -.15, width: .58, height: .30, rx: .05 }));
+      const text = svgElement("text", { x: 0, y: .065, "text-anchor": "middle" });
+      text.textContent = `#${id}`;
+      label.append(text);
+      layer.append(label);
+    }
+    svg.append(layer);
+  }
+
+  function setIntersectionIds(show) {
+    state.showIntersectionIds = Boolean(show);
+    $("#intersectionIdsBtn").setAttribute("aria-pressed", String(state.showIntersectionIds));
+    $("#intersectionIdsHelp").classList.toggle("hidden", !state.showIntersectionIds);
+    renderBoard();
   }
 
   // ---------------------------------------------------------------- practice coach
 
   async function requestHint() {
-    if (state.coachLoading || !state.snap || !state.snap.turn.humanTurn) return;
+    if (state.coachLoading || state.busy || state.starting || !state.snap || !state.snap.turn.humanTurn || state.snap.turn.over) return;
     const id = gameId(), revision = state.snap.revision;
+    const requestToken = {};
+    state.coachRequestToken = requestToken;
     state.coachLoading = true;
     state.coachError = "";
     renderCoach();
     try {
       const result = await api("/api/coach", { game: id, revision });
-      if (gameId() === id && state.snap.revision === revision) {
+      if (state.coachRequestToken === requestToken && gameId() === id && state.snap.revision === revision) {
         state.coach = result;
         state.coachHighlight = result.choices[0];
         renderBoard();
       }
     } catch (error) {
-      if (gameId() === id && state.snap.revision === revision) state.coachError = error.message;
+      if (state.coachRequestToken === requestToken && gameId() === id && state.snap.revision === revision) state.coachError = error.message;
     } finally {
-      state.coachLoading = false;
-      renderCoach();
+      if (state.coachRequestToken === requestToken) {
+        state.coachRequestToken = null;
+        state.coachLoading = false;
+        renderCoach();
+      }
     }
   }
 
   function reviewMoveLabel(move) {
-    if (move.type === "MOVE_ROBBER" && state.board) {
+    if (!move || typeof move.label !== "string") return "Move unavailable";
+    if (["BUILD_SETTLEMENT", "BUILD_CITY"].includes(move.type) && Number.isInteger(move.value)) {
+      return `${move.type === "BUILD_CITY" ? "City" : "Settlement"} at #${move.value}`;
+    }
+    if (move.type === "BUILD_ROAD" && Array.isArray(move.value) && move.value.length === 2) {
+      return `Road between #${move.value[0]} and #${move.value[1]}`;
+    }
+    if (move.type === "MOVE_ROBBER" && state.board && Array.isArray(move.value?.coordinate)) {
       const tile = state.board.tiles.find(t => coordKey(t.tile.coord) === coordKey(move.value.coordinate));
       if (tile) {
         const rows = [...new Set(state.board.tiles.map(t => t.center.y))].sort((a, b) => a - b);
@@ -1154,13 +1448,17 @@
   }
 
   function reviewFact(move) {
-    return (move.fact || "").split(". ")[0].replace(/\.$/, "") + ".";
+    const fact = typeof move?.fact === "string" ? move.fact.trim() : "";
+    return fact ? fact.split(". ")[0].replace(/\.$/, "") + "." : "";
   }
 
-  function openDecisionReview() {
-    const reviews = state.snap?.coachReviews || [];
+  let reviewOpener = null;
+
+  function openDecisionReview(opener) {
+    reviewOpener = opener && typeof opener.focus === "function" ? opener : document.activeElement;
+    const reviews = savedReviews(state.snap?.coachReviews, state.snap?.revision);
     const matched = reviews.filter(r => r.matched).length;
-    $("#reviewSummary").textContent = `${reviews.length} decisions · ${matched} matched Clairo`;
+    $("#reviewSummary").textContent = `${reviews.length} ${reviews.length === 1 ? "decision" : "decisions"} · ${matched} matched Clairo`;
     $("#reviewDownload").disabled = !reviews.length;
     $("#reviewList").innerHTML = reviews.length ? [...reviews].reverse().map(r => `
       <details class="decision-row">
@@ -1177,7 +1475,8 @@
             <p class="decision-preference">Preference: ${(r.recommended.preference * 100).toFixed(1)}%</p>
             <p>${r.matched ? "You chose the model's top suggestion." : escapeHtml(reviewFact(r.recommended))}</p></section>
         </div>
-      </details>`).join("") : '<p class="review-empty">No decisions yet. Play a move to start your review.</p>';
+      </details>`).join("") : `<p class="review-empty">${state.snap?.turn.over
+        ? "No decisions were recorded." : "No decisions yet. Play a move to start your review."}</p>`;
     $("#reviewPane").showModal();
   }
 
@@ -1185,7 +1484,9 @@
     const snap = state.snap;
     if (!snap) return;
     const blob = new Blob([JSON.stringify({ seed: snap.config.seed, rules: "Clairo 1v1, 15 VP",
-      note: "Policy preferences, not move-value grades", reviews: snap.coachReviews || [] }, null, 2)], {type: "application/json"});
+      model: "Clairo by jho925", source: "https://github.com/jho925/clairo",
+      site: "https://clairo-trainer.vercel.app/train",
+      note: "Policy preferences, not move-value grades", reviews: savedReviews(snap.coachReviews, snap.revision) }, null, 2)], {type: "application/json"});
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a"); a.href = url;
     a.download = `clairo-practice-${snap.config.seed}.json`; a.click();
@@ -1195,12 +1496,12 @@
   function renderCoach() {
     if (!TRAINING) return;
     const snap = state.snap;
-    const reviews = snap?.coachReviews || [];
+    const reviews = savedReviews(snap?.coachReviews, snap?.revision);
     $("#reviewCount").textContent = reviews.length;
     const content = $("#coachContent");
     if (!snap) {
-      content.innerHTML = state.startupError
-        ? `<p role="alert">${escapeHtml(state.startupError)}</p><button id="retryStart" class="coach-primary">Try again</button>`
+      content.innerHTML = state.pendingPracticeSave != null ? "" : state.startupError
+        ? `<p role="alert">${escapeHtml(state.startupError)}</p><button id="retryStart" class="coach-primary" ${state.starting ? "disabled" : ""}>Try again</button>`
         : `<p>Preparing your practice board…</p>`;
       if ($("#retryStart")) $("#retryStart").onclick = startMatch;
       return;
@@ -1209,6 +1510,8 @@
     let html = last ? `<div class="coach-last"><span class="coach-badge ${last.matched ? "match" : "explore"}">${last.matched ? "✓" : ""}</span><span>${last.matched ? "Matched Clairo" : "Compare your last move"}<button id="seeDecision">Review</button></span></div>` : "";
     if (snap.turn.over) {
       html += `<div class="coach-empty"><b>Practice complete.</b><p>Review your decisions, save your journal, or deal a new board.</p><button id="finishReview" class="coach-primary">Review decisions</button></div>`;
+    } else if (state.busy || state.starting) {
+      html += `<div class="coach-empty"><b>Updating the game…</b></div>`;
     } else if (!snap.turn.humanTurn) {
       html += `<div class="coach-empty"><b>Clairo is playing…</b></div>`;
     } else if (!state.coach) {
@@ -1218,13 +1521,14 @@
     } else {
       html += `<div class="coach-ideas"><div class="coach-ideas-heading">${state.coach.forced ? "Only one legal action" : "Clairo's top ideas"}<span>Click to highlight</span></div>${state.coach.choices.slice(0, 3).map((a, i) => `
         <button class="coach-choice ${state.coachHighlight?.index === a.index ? "selected" : ""}" data-coach-choice="${i}">
-          <span class="coach-rank">${i + 1}</span><span><b>${escapeHtml(a.label.replace("Placed settlement at intersection ", "Settlement · ").replace("Built road on edge ", "Road · ").replace("Move robber to ", "Robber · "))}</b><small>Preference ${(a.preference * 100).toFixed(1)}%</small></span>
+          <span class="coach-rank">${i + 1}</span><span><b>${escapeHtml(reviewMoveLabel(a))}</b><small>Preference ${(a.preference * 100).toFixed(1)}%</small></span>
         </button>`).join("")}<details class="coach-details"><summary>Position details</summary><p class="coach-fact">${escapeHtml((state.coachHighlight || state.coach.choices[0]).fact)}</p></details></div>`;
     }
     content.innerHTML = html;
     if ($("#hintBtn")) $("#hintBtn").onclick = requestHint;
     for (const id of ["seeDecision", "finishReview"]) if ($("#" + id)) $("#" + id).onclick = openDecisionReview;
     for (const button of $$("[data-coach-choice]")) button.onclick = () => {
+      if (state.busy || state.starting || !state.coach || state.coach.revision !== state.snap?.revision) return;
       state.coachHighlight = state.coach.choices[Number(button.dataset.coachChoice)];
       const modes = { BUILD_SETTLEMENT: "settlement", BUILD_CITY: "city", BUILD_ROAD: "road" };
       if (modes[state.coachHighlight.type]) state.mode = modes[state.coachHighlight.type];
@@ -1287,6 +1591,7 @@
   };
 
   function playDevCard(actionType) {
+    if (state.busy || state.starting || !state.snap || !state.snap.turn.humanTurn || state.snap.turn.over) return;
     if (actionType === "PLAY_YEAR_OF_PLENTY") return openYearOfPlenty();
     if (actionType === "PLAY_MONOPOLY") return openMonopoly();
     const action = actionOf(actionType);
@@ -1299,7 +1604,7 @@
     const human = snap.players.find((player) => !player.isBot);
     const resources = human.resources || [0, 0, 0, 0, 0];
     const tradableSet = new Set(
-      (snap.turn.humanTurn && !snap.turn.over && !snap.turn.initial && !snap.turn.discarding && !snap.turn.movingRobber)
+      (snap.turn.humanTurn && !state.busy && !state.starting && !snap.turn.over && !snap.turn.initial && !snap.turn.discarding && !snap.turn.movingRobber)
         ? (snap.trades || []).map((t) => t.give)
         : []
     );
@@ -1307,14 +1612,15 @@
       const palette = RES[resource];
       const count = resources[index] || 0;
       const tradable = tradableSet.has(resource);
-      return `<div class="resource-card ${count ? "" : "empty"}${tradable ? " tradable" : ""}"
-        ${tradable ? `data-hand-trade="${resource}"` : ""}
+      const tag = tradable ? "button" : "div";
+      return `<${tag} class="resource-card ${count ? "" : "empty"}${tradable ? " tradable" : ""}"
+        ${tradable ? `type="button" data-hand-trade="${resource}" aria-label="Trade ${palette.name}, ${count} available" aria-haspopup="dialog" aria-controls="tradeModal"` : ""}
         style="--card-hi:${palette.hi};--card-lo:${palette.lo}"
         title="${palette.name}: ${count}${tradable ? " — click to bank trade" : ""}">
         <span class="rc-count">${count}</span>
         <svg class="rc-icon"><use href="#${palette.icon}"/></svg>
         <span class="rc-name">${palette.name}</span>
-      </div>`;
+      </${tag}>`;
     }).join("");
     const devs = [];
     (human.devCards || []).forEach((count, index) => {
@@ -1323,7 +1629,7 @@
       const card = DEV[key];
       if (!card) return;
       const playType = DEV_PLAY_ACTION[key];
-      const canPlay = Boolean(playType && snap.turn.humanTurn && !snap.turn.over && hasAction(playType));
+      const canPlay = Boolean(playType && snap.turn.humanTurn && !state.busy && !state.starting && !snap.turn.over && hasAction(playType));
       const isVp = key === "VICTORY_POINT";
       devs.push(`<button type="button" class="dev-mini-card${isVp ? " vp" : ""}${canPlay ? " playable" : ""}"
         ${canPlay ? `data-hand-dev="${playType}"` : "disabled"}
@@ -1432,7 +1738,7 @@
     }
 
     const pillText = $("#turnPillText");
-    if (pillText) {
+    if (pillText && !state.busy) {
       const modeLabel = state.mode === "road" ? "Place road (Esc)"
         : state.mode === "settlement" ? "Place settlement (Esc)"
         : state.mode === "city" ? "Upgrade to city (Esc)" : null;
@@ -1476,7 +1782,7 @@
 
   function buildButton(kind, title, cls, remaining) {
     const type = kind === "road" ? "BUILD_ROAD" : kind === "settlement" ? "BUILD_SETTLEMENT" : "BUILD_CITY";
-    const disabled = !hasAction(type) || !targetCount(type);
+    const disabled = state.busy || state.starting || !hasAction(type) || !targetCount(type);
     const icon = kind === "road" ? "i-road" : kind === "settlement" ? "i-house" : "i-city";
     return `<button class="col-btn ${cls} ${state.mode === kind ? "active" : ""}" data-build="${kind}" ${disabled ? "disabled" : ""}
       title="Build ${title} (${remaining} left)">
@@ -1497,16 +1803,22 @@
   function renderControls() {
     const snap = state.snap;
     if (!snap) return;
+    if (state.boardFocusPending) queueMicrotask(restoreBoardControlFocus);
     syncSidebarResign();
+    renderTurnPill();
     const turn = snap.turn;
     const panel = $("#controlsPanel");
+    if (state.busy) {
+      panel.innerHTML = `<div class="dock-note" role="status">Updating move…</div>`;
+      return;
+    }
     if (turn.over) {
       if (snap.match && snap.match.canNextLeg) {
         panel.innerHTML = `<button class="col-cta" id="panelNextLegBtn">Play Game 2 (Flipped)</button>`;
         $("#panelNextLegBtn").onclick = () => playNextLeg({ game: snap.id });
       } else {
-        panel.innerHTML = `<button class="col-cta" id="panelNewMatchBtn">New game</button>`;
-        $("#panelNewMatchBtn").onclick = startMatch;
+        panel.innerHTML = `<button class="col-cta" id="panelNewMatchBtn">${TRAINING ? "Play again" : "New game"}</button>`;
+        $("#panelNewMatchBtn").onclick = TRAINING ? requestNewMatch : startMatch;
       }
       return;
     }
@@ -1551,8 +1863,8 @@
     if (turn.initial) {
       const step = turn.phase === "BUILD_INITIAL_SETTLEMENT" ? "settlement" : "road";
       panel.innerHTML = `<div class="dock-note">${step === "settlement"
-        ? "Place settlement · choose a corner"
-        : "Place road · choose an edge"}</div>`;
+        ? "Click a glowing dot to place your settlement"
+        : "Click a glowing edge to place your road"}</div>`;
       return;
     }
 
@@ -1594,6 +1906,7 @@
 
     for (const button of $$("[data-build]")) {
       button.onclick = () => {
+        if (state.busy || state.starting) return;
         const mode = button.dataset.build;
         state.mode = state.mode === mode ? null : mode;
         renderBoard();
@@ -1608,18 +1921,63 @@
     if ($("#endTurn")) $("#endTurn").onclick = () => { if (end) sendAction(end.index); };
   }
 
+  function renderEvaluation() {
+    const snap = state.snap;
+    const estimate = snap?.evaluation;
+    const valid = TRAINING && estimate && typeof estimate.human === "number"
+      && Number.isFinite(estimate.human) && estimate.revision === snap.revision;
+    document.body.classList.toggle("has-evaluation", Boolean(valid));
+    if (!valid) return;
+    const panel = $("#evaluationPanel");
+    const human = snap.players.find(player => !player.isBot);
+    const color = human?.color === "blue" ? "blue" : "red";
+    const probability = Math.max(0, Math.min(1, estimate.human));
+    const percent = Math.round(probability * 100);
+    const display = !snap.turn.over && percent === 0 ? "<1%"
+      : !snap.turn.over && percent === 100 ? ">99%" : `${percent}%`;
+    const botDisplay = !snap.turn.over && percent === 0 ? ">99%"
+      : !snap.turn.over && percent === 100 ? "<1%" : `${100 - percent}%`;
+    panel.style.setProperty("--human-color", PLAYER[color].hi);
+    panel.style.setProperty("--bot-color", PLAYER[color === "red" ? "blue" : "red"].hi);
+    panel.style.setProperty("--human-share", `${probability * 100}%`);
+    panel.setAttribute("aria-busy", String(state.busy || state.starting));
+    panel.classList.toggle("updating", state.busy || state.starting);
+    panel.title = `You: ${display} · Clairo: ${botDisplay}. Clairo's estimate uses both players' resource hands. Dice and hidden cards can change the outcome.`;
+    $("#evaluationValue").textContent = display;
+    $("#evaluationTrack").setAttribute("aria-valuenow", String(percent));
+    $("#evaluationTrack").setAttribute("aria-valuetext", `${display} estimated chance for you`);
+  }
+
+  function humanTurnInstruction() {
+    const turn = state.snap.turn;
+    if (turn.discarding) return "Choose cards to discard";
+    if (turn.movingRobber) return "Move the robber";
+    if (turn.phase === "BUILD_INITIAL_SETTLEMENT" || state.mode === "settlement") return "Place your settlement";
+    if (turn.phase === "BUILD_INITIAL_ROAD" || turn.roadBuilding || state.mode === "road") return "Place your road";
+    if (state.mode === "city") return "Choose a settlement to upgrade";
+    if (turn.phase === "DECIDE_TRADE") return "Respond to the trade";
+    if (hasAction("ROLL")) return "Roll the dice";
+    return "Your turn";
+  }
+
   function renderTurnPill() {
+    syncResetControls();
+    renderEvaluation();
     const snap = state.snap;
     if (!snap) return;
     const pill = $("#turnPill");
     const text = $("#turnPillText");
-    pill.classList.toggle("bot", !snap.turn.humanTurn && !snap.turn.over);
+    const ready = snap.turn.humanTurn && !snap.turn.over && !state.busy;
+    pill.classList.toggle("human", ready);
+    document.body.classList.toggle("your-turn", ready);
+    pill.classList.toggle("bot", !snap.turn.over && (state.busy || !snap.turn.humanTurn));
     pill.classList.toggle("over", snap.turn.over);
     const pct = !snap.turn.humanTurn && !snap.turn.over && snap.bot.thinking && snap.bot.progress != null
       ? ` · ${Math.round(snap.bot.progress * 100)}%` : "";
     text.textContent = snap.turn.over
       ? (snap.turn.humanWon ? "You win" : "Clairo wins")
-      : snap.turn.humanTurn ? "Your turn" : snap.bot.thinking ? `Clairo is thinking${pct}` : "Clairo's turn";
+      : state.busy ? "Updating move…"
+      : snap.turn.humanTurn ? humanTurnInstruction() : snap.bot.thinking ? `Clairo is thinking${pct}` : "Clairo's turn";
   }
 
   function renderMatchPill() {
@@ -1642,10 +2000,132 @@
 
   // ---------------------------------------------------------------- interaction
 
+  function boardTargetKey(target) {
+    if (!target) return "";
+    return `${target.dataset.kind}:${target.dataset.node ?? target.dataset.edge ?? target.dataset.key}`;
+  }
+
+  function focusBoardTarget(target, targets) {
+    for (const item of targets) item.setAttribute("tabindex", item === target ? "0" : "-1");
+    target?.focus({ preventScroll: true });
+  }
+
+  function syncBoardTargetFocus(svg, key, restoreFocus) {
+    const targets = [...svg.querySelectorAll("[data-kind]")];
+    const selected = targets.find(target => boardTargetKey(target) === key) || targets[0];
+    for (const target of targets) target.setAttribute("tabindex", target === selected ? "0" : "-1");
+    if (restoreFocus && selected) {
+      state.boardFocusPending = false;
+      selected.focus({ preventScroll: true });
+    } else if (restoreFocus) {
+      state.boardFocusPending = true;
+    }
+  }
+
+  function restoreBoardControlFocus() {
+    if (!state.boardFocusPending || state.busy || state.starting || $("#resetPane").open || $("#reviewPane").open) return;
+    const active = document.activeElement;
+    if (active && active !== document.body && !$("#board").contains(active)) {
+      state.boardFocusPending = false;
+      return;
+    }
+    const control = $("#controlsPanel").querySelector("button:not([disabled])");
+    if (control) {
+      state.boardFocusPending = false;
+      control.focus({ preventScroll: true });
+    }
+  }
+
+  function onBoardKeydown(event) {
+    const target = event.target.closest("[data-kind]");
+    if (!target || event.altKey || event.ctrlKey || event.metaKey) return;
+    const activate = event.key === "Enter" || event.key === " ";
+    const navigate = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key);
+    if (!activate && !navigate) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (state.busy || state.starting || !state.snap?.turn.humanTurn || state.snap.turn.over) return;
+    if (activate) {
+      if (!event.repeat) onBoardClick(event);
+      return;
+    }
+    const targets = [...$("#board").querySelectorAll("[data-kind]")];
+    let next = target;
+    if (event.key === "Home") next = targets[0];
+    else if (event.key === "End") next = targets.at(-1);
+    else {
+      const current = target.getBoundingClientRect();
+      const horizontal = event.key === "ArrowLeft" || event.key === "ArrowRight";
+      const direction = event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 1;
+      let best = Infinity;
+      for (const candidate of targets) {
+        const rect = candidate.getBoundingClientRect();
+        const dx = rect.x + rect.width / 2 - current.x - current.width / 2;
+        const dy = rect.y + rect.height / 2 - current.y - current.height / 2;
+        const along = horizontal ? dx : dy, across = horizontal ? dy : dx;
+        if (along * direction < 1) continue;
+        const score = Math.hypot(dx, dy) + Math.abs(across) * 2;
+        if (score < best) { best = score; next = candidate; }
+      }
+    }
+    focusBoardTarget(next, targets);
+  }
+
+  function touchPlacementEvent(event) {
+    if (!Number.isFinite(event.clientX) || !Number.isFinite(event.clientY) || event.pointerType === "mouse") return false;
+    if (event.detail === 0 && !["touch", "pen"].includes(event.pointerType)) return false;
+    return ["touch", "pen"].includes(event.pointerType) || event.sourceCapabilities?.firesTouchEvents === true
+      || window.matchMedia?.("(pointer: coarse)").matches === true;
+  }
+
+  function screenTargetPoint(target, xAttribute, yAttribute) {
+    const xValue = target.getAttribute(xAttribute), yValue = target.getAttribute(yAttribute);
+    const matrix = target.getScreenCTM?.();
+    if (xValue == null || yValue == null || String(xValue).trim() === "" || String(yValue).trim() === "" || !matrix) return null;
+    if (![matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f].every(Number.isFinite)
+      || matrix.a * matrix.d - matrix.b * matrix.c === 0) return null;
+    const x = Number(xValue), y = Number(yValue);
+    const point = {x: matrix.a * x + matrix.c * y + matrix.e, y: matrix.b * x + matrix.d * y + matrix.f};
+    return Number.isFinite(point.x) && Number.isFinite(point.y) ? point : null;
+  }
+
+  function nearbyPlacementTarget(event) {
+    const turn = state.snap?.turn;
+    if (!turn?.humanTurn || turn.over || turn.movingRobber) return null;
+    const candidates = [];
+    for (const target of $("#board").querySelectorAll("[data-kind]")) {
+      const kind = target.dataset.kind;
+      let distance;
+      if (kind === "node") {
+        const type = state.mode === "city" && !turn.initial ? "BUILD_CITY" : "BUILD_SETTLEMENT";
+        if (!state.snap.actions.some(action => action.type === type && action.value === Number(target.dataset.node))) continue;
+        const point = screenTargetPoint(target, "cx", "cy");
+        if (!point) continue;
+        distance = Math.hypot(event.clientX - point.x, event.clientY - point.y);
+      } else if (kind === "edge") {
+        const edge = target.dataset.edge.split("-").map(Number);
+        if (!state.snap.actions.some(action => action.type === "BUILD_ROAD" && action.value[0] === edge[0] && action.value[1] === edge[1])) continue;
+        const a = screenTargetPoint(target, "x1", "y1"), b = screenTargetPoint(target, "x2", "y2");
+        if (!a || !b) continue;
+        const dx = b.x - a.x, dy = b.y - a.y, lengthSquared = dx * dx + dy * dy;
+        const along = lengthSquared ? Math.max(0, Math.min(1, ((event.clientX - a.x) * dx + (event.clientY - a.y) * dy) / lengthSquared)) : 0;
+        distance = Math.hypot(event.clientX - a.x - along * dx, event.clientY - a.y - along * dy);
+      } else continue;
+      if (distance <= 22) candidates.push({target, distance});
+    }
+    candidates.sort((a, b) => a.distance - b.distance);
+    // Shared endpoints and equally close sites need a clearer tap.
+    if (candidates.length > 1 && candidates[1].distance - candidates[0].distance <= 2) return null;
+    return candidates[0]?.target || null;
+  }
+
   function onBoardClick(event) {
-    const hit = event.target.closest("[data-kind]");
+    if (state.busy || state.starting || $("#resetPane").open || $("#reviewPane").open) return;
+    let hit = event.target.closest("[data-kind]");
+    const touchPlacement = touchPlacementEvent(event) && !state.snap?.turn.movingRobber && hit?.dataset.kind !== "hex";
+    if (touchPlacement && hit?.dataset.kind !== "node") hit = nearbyPlacementTarget(event);
     if (!hit) {
-      if (state.mode) {
+      if (state.mode && !touchPlacement) {
         state.mode = null;
         renderBoard();
         renderControls();
@@ -1676,8 +2156,13 @@
   // ---------------------------------------------------------------- discard
 
   function openDiscard() {
-    $("#discardModal").classList.add("open");
+    if (state.busy || state.starting || !state.snap || !state.snap.turn.discarding) return;
     renderDiscard(true);
+    openLegacyModal("discardModal");
+  }
+
+  function canDiscardCard(card) {
+    return !state.busy && !state.starting && !card.disabled && card.getAttribute("aria-disabled") !== "true";
   }
 
   function renderDiscard(force = false) {
@@ -1686,13 +2171,12 @@
     const turn = snap.turn;
     const modal = $("#discardModal");
     if (!turn.humanTurn || !turn.discarding || turn.remainingDiscards <= 0) {
-      modal.classList.remove("open");
+      closeLegacyModal(modal);
       state.discardNeed = -1;
       return;
     }
-    if (!modal.classList.contains("open")) {
-      if (!force) modal.classList.add("open");
-    }
+    const shouldOpen = !force && !modal.classList.contains("open");
+    const cardFocus = capturePickerFocus($("#discardCards"));
     if (state.discardNeed !== turn.remainingDiscards) {
       state.discardNeed = turn.remainingDiscards;
       state.discardSelected = {};
@@ -1705,20 +2189,22 @@
       const palette = RES[resource];
       const have = resources[index] || 0;
       const picked = state.discardSelected[resource] || 0;
-      const canAdd = have > picked && selectedTotal < turn.remainingDiscards;
+      const canAdd = !state.busy && have > picked && selectedTotal < turn.remainingDiscards;
       return `<div class="pick-card ${picked ? "selected" : ""} ${have ? "" : "disabled"}"
-        ${canAdd ? `data-discard-card="${resource}"` : ""}
         style="--card-hi:${palette.hi};--card-lo:${palette.lo}"
         title="${canAdd ? `Click to discard 1 ${palette.name}` : palette.name}">
-        ${picked ? `<button type="button" class="minus" data-minus="${resource}" aria-label="Remove ${palette.name}">−</button>` : ""}
-        <svg class="rc-icon"><use href="#${palette.icon}"/></svg>
-        <div class="pick-name">${palette.name}</div>
-        <div class="pick-count">${picked} / ${have}</div>
+        ${picked ? `<button type="button" class="minus" data-minus="${resource}" ${state.busy ? "disabled" : ""} aria-label="Remove ${palette.name}">−</button>` : ""}
+        <button type="button" class="discard-card-add" data-discard-card="${resource}" ${canAdd ? "" : "disabled"}
+          aria-label="Discard ${palette.name}, ${picked} selected of ${have}">
+          <svg class="rc-icon"><use href="#${palette.icon}"/></svg>
+          <span class="pick-name">${palette.name}</span>
+          <span class="pick-count">${picked} / ${have}</span>
+        </button>
       </div>`;
     }).join("");
     for (const card of $$("[data-discard-card]")) {
       card.onclick = (e) => {
-        if (e.target.closest("[data-minus]")) return;
+        if (!canDiscardCard(card) || e.target.closest("[data-minus]")) return;
         const resource = card.dataset.discardCard;
         const selected = Object.values(state.discardSelected).reduce((a, b) => a + b, 0);
         if (selected < turn.remainingDiscards) {
@@ -1726,34 +2212,48 @@
           renderDiscard();
         }
       };
+      card.onkeydown = (event) => {
+        if (event.repeat && ["Enter", " "].includes(event.key)) event.preventDefault();
+      };
     }
     for (const button of $$("[data-minus]")) {
       button.onclick = (e) => {
         e.stopPropagation();
+        if (state.busy || state.starting) return;
         const resource = button.dataset.minus;
         state.discardSelected[resource] = Math.max(0, (state.discardSelected[resource] || 0) - 1);
         renderDiscard();
       };
     }
     $("#discardCount").textContent = `${selectedTotal} / ${turn.remainingDiscards} selected`;
-    $("#discardBtn").disabled = selectedTotal !== turn.remainingDiscards;
+    $("#discardBtn").disabled = state.busy || selectedTotal !== turn.remainingDiscards;
+    if (cardFocus?.startsWith("[data-discard-card=") && !$("#discardBtn").disabled) $("#discardBtn").focus();
+    else restorePickerFocus($("#discardCards"), cardFocus);
+    if (shouldOpen) openLegacyModal("discardModal");
     $("#discardBtn").onclick = async () => {
+      if (state.busy || state.starting || selectedTotal !== turn.remainingDiscards) return;
       const resources = [];
       for (const resource of RESOURCES) {
         for (let i = 0; i < (state.discardSelected[resource] || 0); i += 1) resources.push(resource);
       }
       state.busy = true;
+      renderTurnPill();
+      renderControls();
+      renderHand();
+      renderCoach();
+      renderDiscard();
       try {
         const snap = await api("/api/discard", { game: gameId(), resources, revision: state.snap.revision });
         state.discardNeed = -1;
         state.discardSelected = {};
-        modal.classList.remove("open");
+        closeLegacyModal(modal);
         applySnapshot(snap);
       } catch (error) {
         toast(error.message, true);
       } finally {
         state.busy = false;
-        renderControls();
+        refreshInteractivePanels();
+        renderDiscard();
       }
     };
   }
@@ -1780,12 +2280,13 @@
     $("#pickerHint").textContent = `Click ${targetCount === 1 ? "a card" : "two cards"} below to add to your pile (click a chosen card to remove it).`;
     $("#pickerChoices").classList.add("cards-layout");
     renderYearOfPlenty();
-    $("#pickerModal").classList.add("open");
+    openLegacyModal("pickerModal");
   }
 
   function renderYearOfPlenty() {
     const p = state.picker;
     if (!p || p.kind !== "yop") return;
+    const pickerFocus = capturePickerFocus($("#pickerChoices"));
     const { picked, seen, targetCount } = p;
     const canAdd = (res) => {
       if (picked.length >= targetCount) return false;
@@ -1859,14 +2360,25 @@
       p.picked = [];
       renderYearOfPlenty();
     };
+    restorePickerFocus($("#pickerChoices"), pickerFocus, matched ? "#yopConfirmBtn" : "[data-yop-add]:not(:disabled)");
     $("#yopConfirmBtn").onclick = () => {
-      if (!matched) return;
-      $("#pickerModal").classList.remove("open");
-      sendAction(matched.index);
+      if (!matched || state.busy || state.starting || !state.snap?.turn.humanTurn || state.snap.turn.over) return;
+      const choice = [...picked].sort().join("+");
+      const action = state.snap.actions.find(item => item.type === "PLAY_YEAR_OF_PLENTY"
+        && [...(Array.isArray(item.value) ? item.value : [item.value])].sort().join("+") === choice);
+      if (!action) {
+        if (hasAction("PLAY_YEAR_OF_PLENTY")) openYearOfPlenty();
+        else closeLegacyModal($("#pickerModal"));
+        toast("That choice is no longer available. Choose again.", true);
+        return;
+      }
+      closeLegacyModal($("#pickerModal"));
+      sendAction(action.index, true, "PLAY_YEAR_OF_PLENTY");
     };
   }
 
   function openMonopoly() {
+    const pickerFocus = capturePickerFocus($("#pickerChoices"));
     const actions = state.snap.actions.filter((action) => action.type === "PLAY_MONOPOLY");
     const seen = new Map();
     for (const action of actions) if (!seen.has(action.value)) seen.set(action.value, action);
@@ -1877,21 +2389,30 @@
     $("#pickerChoices").innerHTML = `<div class="card-picker-5">${RESOURCES.map((resource) => {
       const action = seen.get(resource);
       const pal = RES[resource];
-      return `<button type="button" class="picker-card-btn" ${action ? `data-index="${action.index}"` : "disabled"}
+      return `<button type="button" class="picker-card-btn" ${action ? `data-monopoly-resource="${resource}"` : "disabled"}
         style="--card-hi:${pal.hi};--card-lo:${pal.lo}" title="Monopoly on ${pal.name}">
         <svg><use href="#${pal.icon}"/></svg>
         <span class="pc-name">${pal.name}</span>
       </button>`;
     }).join("")}</div>`;
     bindPicker();
-    $("#pickerModal").classList.add("open");
+    restorePickerFocus($("#pickerChoices"), pickerFocus);
+    openLegacyModal("pickerModal");
   }
 
   function bindPicker() {
-    for (const button of $$("#pickerChoices [data-index]")) {
+    for (const button of $$("#pickerChoices [data-monopoly-resource]")) {
       button.onclick = () => {
-        $("#pickerModal").classList.remove("open");
-        sendAction(Number(button.dataset.index));
+        if (state.busy || state.starting || !state.snap?.turn.humanTurn || state.snap.turn.over) return;
+        const action = state.snap.actions.find(item => item.type === "PLAY_MONOPOLY" && item.value === button.dataset.monopolyResource);
+        if (!action) {
+          if (hasAction("PLAY_MONOPOLY")) openMonopoly();
+          else closeLegacyModal($("#pickerModal"));
+          toast("That choice is no longer available. Choose again.", true);
+          return;
+        }
+        closeLegacyModal($("#pickerModal"));
+        sendAction(action.index, true, "PLAY_MONOPOLY");
       };
     }
   }
@@ -1966,6 +2487,7 @@
   }
 
   function openTrade(preselectGive = null) {
+    if (state.busy || state.starting || !state.snap || !state.snap.turn.humanTurn || state.snap.turn.over) return;
     const rows = state.snap.trades || [];
     const tradeMap = new Map(rows.map((r) => [r.give, r]));
     state.trade = { gives: [], gets: [], tradeMap };
@@ -1975,14 +2497,20 @@
       state.trade.gives.push(rows[0].give);
     }
     renderTrade();
-    $("#tradeModal").classList.add("open");
+    openLegacyModal("tradeModal");
   }
 
   function renderTrade() {
     const body = $("#tradeBody");
+    const pickerFocus = capturePickerFocus(body);
     const snap = state.snap;
     const t = state.trade;
     if (!snap || !t) return;
+    if (state.busy) {
+      body.innerHTML = `<div class="empty-note" role="status">Trading…</div>`;
+      restorePickerFocus(body, pickerFocus);
+      return;
+    }
     const rows = snap.trades || [];
     const tradeMap = new Map(rows.map((r) => [r.give, r]));
     t.tradeMap = tradeMap;
@@ -2138,18 +2666,23 @@
       t.gets = [];
       renderTrade();
     };
+    restorePickerFocus(body, pickerFocus, pairs ? "#tradeConfirmBtn" : "[data-trade-add-get]:not(:disabled)");
     $("#tradeConfirmBtn").onclick = async () => {
-      if (!pairs || state.busy) return;
-      const btn = $("#tradeConfirmBtn");
-      btn.disabled = true;
-      btn.textContent = "Trading…";
+      if (!pairs || state.busy || state.starting) return;
+      let completed = 0;
       state.busy = true;
+      renderTurnPill();
+      renderControls();
+      renderDice();
+      renderHand();
+      renderCoach();
+      renderTrade();
       try {
         for (const [giveRes, getRes] of pairs) {
           const freshRows = (state.snap && state.snap.trades) || [];
           const row = freshRows.find((r) => r.give === giveRes);
           const ask = row && row.get.find((x) => x.resource === getRes);
-          if (!ask) break;
+          if (!ask) throw new Error("The remaining trade is no longer available.");
           const nextSnap = await api("/api/action", {
             game: gameId(),
             index: ask.index,
@@ -2158,13 +2691,18 @@
           });
           state.mode = null;
           applySnapshot(nextSnap);
+          completed += 1;
         }
-        $("#tradeModal").classList.remove("open");
+        closeLegacyModal($("#tradeModal"));
       } catch (error) {
-        toast(error.message, true);
+        const remaining = pairs.slice(completed);
+        state.trade = { gives: remaining.map(([give]) => give), gets: remaining.map(([, get]) => get),
+          tradeMap: new Map((state.snap?.trades || []).map((row) => [row.give, row])) };
+        toast(`${completed ? `${completed} trade${completed === 1 ? "" : "s"} completed. ` : ""}${error.message}`, true);
       } finally {
         state.busy = false;
-        renderControls();
+        refreshInteractivePanels();
+        if ($("#tradeModal").classList.contains("open")) renderTrade();
       }
     };
   }
@@ -2217,7 +2755,7 @@
     nextLegBtn.textContent = "Play Game 2 (Flipped)";
     nextLegBtn.classList.remove("hidden");
     rematchBtn.classList.add("hidden");
-    $("#winnerModal").classList.add("open");
+    openLegacyModal("winnerModal");
     if (!TRAINING) refreshMe();
   }
 
@@ -2225,7 +2763,7 @@
     const snap = state.snap;
     if (!snap) return;
     if (!snap.turn.over) {
-      $("#winnerModal").classList.remove("open");
+      closeLegacyModal($("#winnerModal"));
       state.winnerId = null;
       return;
     }
@@ -2257,19 +2795,98 @@
         ? "Both sides of this board are complete."
         : "";
       nextLegBtn.classList.add("hidden");
-      rematchBtn.textContent = "New game";
+      rematchBtn.textContent = TRAINING ? "Play again" : "New game";
       rematchBtn.classList.remove("hidden");
     }
 
-    $("#winnerModal").classList.add("open");
+    openLegacyModal("winnerModal");
     refreshMe();
   }
 
   // ---------------------------------------------------------------- modal helpers
 
+  let resetOpener = null;
+  const modalOpeners = new WeakMap();
+  const focusableSelector = "button, input, select, textarea, a[href], [tabindex]";
+
+  function usableFocusTarget(element) {
+    return Boolean(element && element.isConnected !== false && !element.disabled && !element.hidden
+      && (!element.getClientRects || element.getClientRects().length));
+  }
+
+  function restoreControlFocus(opener, fallback = $("#newGameBtn")) {
+    const target = opener !== document.body && usableFocusTarget(opener) ? opener
+      : usableFocusTarget(fallback) ? fallback : $("#newGameBtn");
+    if (usableFocusTarget(target)) target.focus();
+  }
+
+  function modalFocusTargets(modal) {
+    return Array.from(modal.querySelectorAll(focusableSelector))
+      .filter(element => usableFocusTarget(element) && element.tabIndex !== -1);
+  }
+
+  function openLegacyModal(id) {
+    const modal = $("#" + id);
+    if (modal.classList.contains("open")) return;
+    modalOpeners.set(modal, document.activeElement);
+    for (const other of $$(".modal.open")) if (other !== modal) closeLegacyModal(other, false);
+    modal.classList.add("open");
+    const first = modalFocusTargets(modal)[0] || modal;
+    first.focus();
+  }
+
+  function closeLegacyModal(modal, restore = true) {
+    if (!modal.classList.contains("open")) return;
+    const containedFocus = modal.contains(document.activeElement);
+    modal.classList.remove("open");
+    if (restore && containedFocus) restoreControlFocus(modalOpeners.get(modal), modal.id === "tradeModal" ? $("#tradeBtn") : $("#newGameBtn"));
+    modalOpeners.delete(modal);
+  }
+
+  function handleModalKeyboard(event) {
+    const modal = $$(".modal.open").at(-1);
+    if (!modal) return false;
+    if (event.key === "Tab") {
+      const targets = modalFocusTargets(modal);
+      const index = targets.indexOf(document.activeElement);
+      if (!targets.length) { event.preventDefault(); modal.focus(); }
+      else if (index < 0 || (event.shiftKey ? index === 0 : index === targets.length - 1)) {
+        event.preventDefault();
+        targets[event.shiftKey ? targets.length - 1 : 0].focus();
+      }
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      if (!["winnerModal", "authModal"].includes(modal.id)) closeLegacyModal(modal);
+    }
+    return true;
+  }
+
+  // Rebuilding a card picker should keep keyboard users in the same choice.
+  function capturePickerFocus(container) {
+    const active = document.activeElement;
+    if (!active || !container.contains(active)) return null;
+    if (active.id) return "#" + active.id;
+    for (const attribute of ["data-hand-dev", "data-hand-trade", "data-build", "data-discard-card", "data-minus", "data-yop-add", "data-yop-remove", "data-monopoly-resource",
+      "data-trade-add-give", "data-trade-add-get", "data-trade-rm-give", "data-trade-rm-get"]) {
+      if (active.hasAttribute(attribute)) return `[${attribute}="${active.getAttribute(attribute)}"]`;
+    }
+    return null;
+  }
+
+  function restorePickerFocus(container, selector, preferred = null) {
+    if (!selector) return;
+    const previous = container.querySelector(selector);
+    const next = preferred && container.querySelector(preferred);
+    const target = usableFocusTarget(previous) ? previous : usableFocusTarget(next) ? next
+      : Array.from(container.querySelectorAll(focusableSelector)).find(usableFocusTarget);
+    if (target) target.focus();
+    else container.closest?.(".modal")?.querySelector("[data-close]")?.focus();
+  }
+
   function closeAllModals() {
+    if ($("#resetPane").open) $("#resetPane").close();
     if ($("#reviewPane").open) $("#reviewPane").close();
-    for (const modal of $$(".modal")) modal.classList.remove("open");
+    for (const modal of $$(".modal")) closeLegacyModal(modal, false);
   }
 
   function escapeHtml(text) {
@@ -2278,12 +2895,25 @@
       .replaceAll('"', "&quot;").replaceAll("'", "&#039;");
   }
 
+  function setCostsOpen(open, restoreFocus = true) {
+    const popover = $("#costsPopover"), button = $("#costsBtn");
+    if (!popover || !button) return;
+    const wasOpen = !popover.classList.contains("hidden");
+    const focusedInside = popover.contains(document.activeElement);
+    popover.classList.toggle("hidden", !open);
+    button.setAttribute("aria-expanded", String(open));
+    if (wasOpen && !open && restoreFocus && focusedInside) button.focus();
+  }
+
   // ---------------------------------------------------------------- boot
 
   function bind() {
+    $("#intersectionIdsBtn").onclick = () => setIntersectionIds(!state.showIntersectionIds);
+    $("#reviewShowIds").onclick = () => { $("#reviewPane").close(); setIntersectionIds(true); $("#intersectionIdsBtn").focus(); };
     $("#coachReviewTab").onclick = openDecisionReview;
-    $("#practiceReviewBtn").onclick = () => { closeAllModals(); openDecisionReview(); };
+    $("#practiceReviewBtn").onclick = () => { const opener = document.activeElement; closeAllModals(); openDecisionReview(opener); };
     $("#reviewClose").onclick = () => $("#reviewPane").close();
+    $("#reviewPane").addEventListener("close", () => { restoreControlFocus(reviewOpener); reviewOpener = null; });
     $("#reviewDownload").onclick = downloadDecisionReview;
     $("#authForm").addEventListener("submit", submitAuth);
     for (const tab of $$("[data-auth-tab]")) {
@@ -2292,6 +2922,20 @@
     $("#accountBtn").onclick = () => (state.user ? openStatsModal() : openAuthModal("login"));
     $("#logoutBtn").onclick = logout;
     $("#newGameBtn").onclick = requestNewMatch;
+    $("#resetClose").onclick = closeResetPane;
+    $("#resetCancel").onclick = closeResetPane;
+    $("#resetPane").addEventListener("close", () => {
+      restoreControlFocus(resetOpener);
+      resetOpener = null;
+    });
+    $("#resetPane").addEventListener("cancel", (event) => {
+      if (state.starting) event.preventDefault();
+    });
+    $("#restartBoardBtn").onclick = () => {
+      const seed = resetBoardSeed();
+      if (seed !== null) return startMatch({ fromReset: true, seed });
+    };
+    $("#freshBoardBtn").onclick = () => startMatch({ fromReset: true });
     if ($("#presetSelect")) {
       $("#presetSelect").addEventListener("change", async (e) => {
         const nextIdx = Number(e.target.value);
@@ -2308,7 +2952,7 @@
         if (state.user) await startMatch();
       });
     }
-    $("#rematchBtn").onclick = startMatch;
+    $("#rematchBtn").onclick = TRAINING ? requestNewMatch : startMatch;
     $("#nextLegBtn").onclick = () => {
       const game = state.snap ? state.snap.id : null;
       const matchId = (state.snap && state.snap.match && state.snap.match.id)
@@ -2318,44 +2962,53 @@
     };
     $("#winnerStatsBtn").onclick = openStatsModal;
     $("#board").addEventListener("click", onBoardClick);
+    $("#board").addEventListener("keydown", onBoardKeydown);
     if ($("#sidebarResignBtn")) $("#sidebarResignBtn").onclick = resignGame;
     if ($("#costsBtn") && $("#costsPopover")) {
-      $("#costsBtn").onclick = () => $("#costsPopover").classList.toggle("hidden");
-      if ($("#closeCostsBtn")) $("#closeCostsBtn").onclick = () => $("#costsPopover").classList.add("hidden");
+      setCostsOpen(!$("#costsPopover").classList.contains("hidden"), false);
+      $("#costsBtn").onclick = () => setCostsOpen($("#costsPopover").classList.contains("hidden"));
+      if ($("#closeCostsBtn")) $("#closeCostsBtn").onclick = () => setCostsOpen(false);
       document.addEventListener("pointerdown", (e) => {
         const pop = $("#costsPopover");
         if (!pop.classList.contains("hidden") && !pop.contains(e.target) && !$("#costsBtn").contains(e.target)) {
-          pop.classList.add("hidden");
+          setCostsOpen(false, false);
         }
       });
     }
 
     for (const button of $$("[data-close]")) {
-      button.onclick = () => $("#" + button.dataset.close).classList.remove("open");
+      button.onclick = () => closeLegacyModal($("#" + button.dataset.close));
     }
     for (const modal of $$(".modal")) {
       modal.addEventListener("pointerdown", (event) => {
         if (event.target === modal && !["winnerModal", "authModal"].includes(modal.id)) {
-          modal.classList.remove("open");
+          closeLegacyModal(modal);
         }
       });
     }
 
     // Colonist-style keyboard shortcuts (Space Roll/End, R/S/C Build, T Trade, D Dev, K Knight, Esc Cancel)
     document.addEventListener("keydown", (event) => {
-      if ($("#reviewPane").open) return;
+      if ($("#reviewPane").open || $("#resetPane").open) return;
+      if (handleModalKeyboard(event)) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.key === "Escape" && $("#costsPopover") && !$("#costsPopover").classList.contains("hidden")) {
+        event.preventDefault();
+        setCostsOpen(false);
+        return;
+      }
       const tag = (event.target && event.target.tagName) || "";
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if ((event.key === " " || event.key === "Enter") && event.target.closest("button, a, summary, [role='button']")) return;
+      if (event.repeat && [" ", "r", "s", "c", "t", "d", "k"].includes(event.key.toLowerCase())) {
+        event.preventDefault();
+        return;
+      }
       if (event.key === "Escape") {
         let handled = false;
         for (const id of ["tradeModal", "pickerModal", "statsModal"]) {
           const m = $("#" + id);
-          if (m && m.classList.contains("open")) { m.classList.remove("open"); handled = true; }
-        }
-        if ($("#costsPopover") && !$("#costsPopover").classList.contains("hidden")) {
-          $("#costsPopover").classList.add("hidden");
-          handled = true;
+          if (m && m.classList.contains("open")) { closeLegacyModal(m); handled = true; }
         }
         if (!handled && state.mode) {
           state.mode = null;
@@ -2393,42 +3046,91 @@
     });
   }
 
+  async function restorePracticeGame(saved = state.pendingPracticeSave, stateless = state.pendingPracticeStateless) {
+    if (state.starting || state.busy || saved == null) return false;
+    state.pendingPracticeSave = saved;
+    state.pendingPracticeStateless = stateless;
+    state.stateless = stateless;
+    state.starting = true;
+    state.startupError = "";
+    syncResetControls();
+    showLoadingBoard("Restoring saved game…");
+    renderCoach();
+    try {
+      let snap, expectedId;
+      if (stateless) {
+        const record = JSON.parse(saved);
+        if (!record || typeof record !== "object" || !validPracticeReplay(record.resume)) throw new Error("Invalid practice save.");
+        expectedId = record.resume.id;
+        snap = await api("/api/state", {resume:record.resume});
+        if (!validSnapshot(snap)) throw new Error("Incomplete restored game.");
+        snap.coachReviews = [...savedReviews(record.reviews, snap.revision), ...savedReviews(snap.coachReviews, snap.revision)];
+        snap.events = [...savedEvents(record.events), ...savedEvents(snap.events)].slice(-90);
+      } else {
+        expectedId = saved;
+        snap = await api(`/api/state?game=${encodeURIComponent(saved)}`);
+      }
+      if (!validSnapshot(snap) || !snap.training || snap.id !== expectedId) throw new Error("The saved game could not be restored.");
+      closeAllModals();
+      applySnapshot(snap);
+      state.pendingPracticeSave = null;
+      state.pendingPracticeStateless = false;
+      state.startupError = "";
+      return true;
+    } catch (error) {
+      state.startupError = `Couldn't restore your saved game. ${error.message}`;
+      if (!state.snap) {
+        document.body.classList.remove("has-evaluation", "your-turn");
+        $("#turnPillText").textContent = "Saved game unavailable";
+        $("#promptPanel").innerHTML = `<div class="prompt-title">Saved game unavailable</div>`;
+        $("#controlsPanel").innerHTML = `<div class="dock-note" role="alert">Couldn't restore your game.</div><button id="retrySavedGame" class="col-cta">Retry saved game</button>`;
+        $("#retrySavedGame").onclick = () => restorePracticeGame();
+      }
+      return false;
+    } finally {
+      state.starting = false;
+      refreshInteractivePanels();
+      if (!document.activeElement || document.activeElement === document.body || document.activeElement.isConnected === false) {
+        if (state.snap) {
+          const targets = [...$("#board").querySelectorAll("[data-kind]")];
+          if (targets.length) focusBoardTarget(targets.find(target => target.tabIndex === 0) || targets[0], targets);
+          else restoreControlFocus(null, modalFocusTargets($("#controlsPanel"))[0]);
+        } else if (state.pendingPracticeSave != null) $("#retrySavedGame").focus();
+      }
+    }
+  }
+
+  async function initializePracticeGame() {
+    let saved;
+    try {
+      saved = localStorage.getItem(state.stateless ? "clairoPracticeSave" : "clairoPractice");
+      if (!state.configLoaded) {
+        const publicSave = localStorage.getItem("clairoPracticeSave");
+        if (publicSave != null && publicSave !== "") { saved = publicSave; state.stateless = true; }
+      }
+    } catch (_) {}
+    if (saved != null && saved !== "") await restorePracticeGame(saved, state.stateless);
+    else await startMatch();
+  }
+
   async function boot() {
     bind();
     await loadConfig();
     if (TRAINING) {
       document.body.classList.add("training");
-      document.title = "Clairo · Practice room";
+      document.title = "Clairo Catan Trainer";
       $("#coachPanel").classList.remove("hidden");
       $("#practiceReviewBtn").classList.remove("hidden");
       $("#accountBtn").classList.add("hidden");
       $("#presetSelect").classList.add("hidden");
-      $("#trainingLink").textContent = "Play a match";
-      $("#trainingLink").href = "/";
-      if (state.stateless) {
-        $("#trainingLink").textContent = "Source code";
-        $("#trainingLink").href = "https://github.com/zaifnatra/clairo";
-        $("#trainingLink").target = "_blank";
-        $("#trainingLink").rel = "noopener";
-      }
-      $("#newGameBtn").textContent = "New board";
+      syncTrainingLink();
+      $("#newGameBtn").textContent = "Reset";
+      $("#newGameBtn").title = "Restart this board or deal a new one";
+      $("#newGameBtn").setAttribute("aria-haspopup", "dialog");
+      $("#newGameBtn").setAttribute("aria-controls", "resetPane");
       $(".brand-copy b").textContent = "CLAIRO";
       $(".brand-copy span").textContent = "CATAN PRACTICE";
-      let restored = false;
-      let saved;
-      try { saved = localStorage.getItem(state.stateless ? "clairoPracticeSave" : "clairoPractice"); } catch (_) {}
-      if (saved) try {
-        let snap;
-        if (state.stateless) {
-          const record = JSON.parse(saved);
-          snap = await api("/api/state", {resume:record.resume});
-          state.snap = {id:snap.id, revision:-1, coachReviews:record.reviews || [], events:record.events || []};
-        } else {
-          snap = await api(`/api/state?game=${encodeURIComponent(saved)}`);
-        }
-        if (snap.training) { applySnapshot(snap); restored = true; }
-      } catch (_) { toast("Couldn't restore the saved game. Starting a fresh board.", true); }
-      if (!restored) await startMatch();
+      await initializePracticeGame();
     } else {
       await refreshMe();
       if (!state.user) {
