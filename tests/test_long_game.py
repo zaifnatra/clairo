@@ -1,13 +1,11 @@
 """A real long-game replay must survive the fast training engine's cutoff."""
-import json
 import math
-from pathlib import Path
 import unittest
 
 import cppanatron as cpp
 
 from catanbot.player import Bot
-from catanbot.web.game import BotConfig, GameSession
+from catanbot.web.game import BotConfig, GameSession, RULES
 from catanbot.web.server import resolve_checkpoint
 
 
@@ -16,19 +14,35 @@ class LongGameTests(unittest.TestCase):
     def setUpClass(cls):
         cls.checkpoint = resolve_checkpoint(None)
         cls.bot = Bot(cls.checkpoint, search="none", opening=None)
-        cls.record = json.loads((Path(__file__).parent / "fixtures/long-game.json").read_text())
+        # std::shuffle differs between C++ standard libraries. Generate the
+        # replay in this runtime so the regression runs on Mac and Linux.
+        game = cpp.Game(2, seed=1027, **RULES)
+        cls.actions = []
+        for _ in range(4000):
+            if game.num_turns >= 400:
+                break
+            actions = list(game.playable_actions)
+            index = next((i for i, a in enumerate(actions)
+                          if a.action_type == cpp.ActionType.END_TURN), 0)
+            game.execute(actions[index])
+            cls.actions.append(index)
+        if game.num_turns != 400 or game.winning_color is not None:
+            raise AssertionError("could not generate an ongoing 400-turn game")
 
     def session(self):
         session = GameSession(
-            BotConfig(self.checkpoint, "none", None, "cpu", self.record["seed"],
+            BotConfig(self.checkpoint, "none", None, "cpu", 1027,
                       human_seat=0, paired=False, training=True),
-            existing_bot=self.bot, background_bot=False, restore_actions=self.record["actions"])
+            existing_bot=self.bot, background_bot=False, restore_actions=self.actions)
         self.addCleanup(session.close)
         return session
 
     def test_native_policy_continues_when_training_engine_has_no_moves(self):
         session = self.session()
         game = session.game
+        # An old knight gives a second real legal choice before rolling,
+        # exercising policy selection instead of only the forced-move path.
+        game.set_development_cards(game.current_player_index, (1, 0, 0, 0, 0))
         fast = cpp.FastGame(game)
         self.assertEqual(game.num_turns, 400)
         self.assertIsNone(game.winning_color)
@@ -79,6 +93,19 @@ class LongGameTests(unittest.TestCase):
                                restore_actions=list(session.action_indices))
         self.addCleanup(restored.close)
         self.assertTrue(restored.game.search_equivalent(session.game))
+
+    def test_real_winner_never_uses_cap_fallback(self):
+        game = cpp.Game(2, seed=1027, **{**RULES, "vps_to_win": 2})
+        for _ in range(10):
+            if game.winning_color is not None:
+                break
+            game.execute(list(game.playable_actions)[0])
+        self.assertIsNotNone(game.winning_color)
+        self.assertIsNone(self.bot._beyond_training_cap(game, cpp.FastGame(game)))
+        original = game.copy()
+        with self.assertRaisesRegex(ValueError, "game is over"):
+            self.bot.choose(game)
+        self.assertTrue(game.search_equivalent(original))
 
 
 if __name__ == "__main__":

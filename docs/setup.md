@@ -41,6 +41,11 @@ Health endpoint: `/api/health`. The Docker build compiles the native engine and
 runs the engine and replay tests before creating the final image. Hobby quotas
 and container cold starts still apply; this is a portfolio demo.
 
+Use the Docker image when checking hosted saves locally. The C++ random shuffle
+can differ between native macOS and Linux builds, so the same seed can produce a
+different board across those environments. Hosted Linux saves use the same engine
+and toolchain across deployments.
+
 ## Run without Docker
 
 Requires Python 3.11+, CMake, and a C++20 compiler.

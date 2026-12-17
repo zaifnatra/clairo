@@ -65,6 +65,7 @@
     stateless: false,
     configLoaded: false,
     startupError: "",
+    saveConflictId: null,
   };
 
   // ---------------------------------------------------------------- fetch/poll
@@ -614,6 +615,42 @@
       && Array.isArray(snap.actions);
   }
 
+  function validPracticeReplay(record) {
+    return Boolean(record && typeof record === "object" && record.version === 1
+      && typeof record.id === "string" && /^[a-f0-9]{32}$/.test(record.id)
+      && Number.isInteger(record.seed) && record.seed >= 0 && record.seed < 2 ** 31
+      && Array.isArray(record.actions) && record.actions.length <= 4096
+      && record.actions.every(index => Number.isInteger(index) && index >= 0 && index < 1000)
+      && (record.resigned === undefined || typeof record.resigned === "boolean"));
+  }
+
+  function savePracticeSnapshot(snap) {
+    try {
+      let saved = null;
+      try { saved = JSON.parse(localStorage.getItem("clairoPracticeSave") || "null"); } catch (_) {}
+      const sameGame = validPracticeReplay(saved?.resume) && saved.resume.id === snap.id
+        && saved.resume.seed === snap.resume.seed;
+      if (sameGame) {
+        const diverged = saved.resume.actions.some((index, position) =>
+          position < snap.resume.actions.length && index !== snap.resume.actions[position]);
+        const finishedElsewhere = saved.resume.resigned === true && snap.resume.resigned !== true;
+        if (diverged || finishedElsewhere) {
+          if (state.saveConflictId !== snap.id) {
+            state.saveConflictId = snap.id;
+            toast("Another tab changed this game. Reload or reset.", true);
+          }
+          return;
+        }
+        // A slower tab should not replace the more advanced replay of this game.
+        if ((Number.isInteger(saved.revision) && saved.revision > snap.revision)
+          || saved.resume.actions.length > snap.resume.actions.length) return;
+      }
+      localStorage.setItem("clairoPracticeSave", JSON.stringify({resume:snap.resume, revision:snap.revision,
+        reviews:snap.coachReviews, events:snap.events}));
+      state.saveConflictId = null;
+    } catch (_) { toast("Browser saving is unavailable. Download your decision journal before leaving.", true); }
+  }
+
   function savedReviews(value) {
     const validMove = move => move && typeof move === "object" && typeof move.label === "string"
       && typeof move.type === "string" && Number.isFinite(move.preference);
@@ -629,7 +666,8 @@
   function applySnapshot(snap) {
     if (!validSnapshot(snap)) throw new Error("The game response was incomplete. Try again.");
     if (state.snap?.id === snap.id && snap.revision < state.snap.revision) return;
-    const publicReplay = snap.resume?.version === 1 && snap.resume.id === snap.id && Array.isArray(snap.resume.actions);
+    const publicReplay = validPracticeReplay(snap.resume) && snap.resume.id === snap.id;
+    if ((snap.resume != null || state.stateless) && !publicReplay) throw new Error("The practice replay was invalid. Try again.");
     if (publicReplay) state.stateless = true;
     else if (!state.configLoaded && snap.training) state.stateless = false;
     if (state.stateless && snap.resume) {
@@ -637,10 +675,9 @@
       const reviews = new Map(savedReviews(previous?.coachReviews).map(r => [r.revision, r]));
       for (const review of savedReviews(snap.coachReviews)) reviews.set(review.revision, review);
       snap.coachReviews = [...reviews.values()].sort((a, b) => a.revision - b.revision);
-      snap.events = [...savedEvents(previous?.events), ...savedEvents(snap.events)].slice(-90);
-      try {
-        localStorage.setItem("clairoPracticeSave", JSON.stringify({resume:snap.resume, reviews:snap.coachReviews, events:snap.events}));
-      } catch (_) { toast("Browser saving is unavailable. Download your decision journal before leaving.", true); }
+      snap.events = previous?.revision === snap.revision ? savedEvents(previous.events)
+        : [...savedEvents(previous?.events), ...savedEvents(snap.events)].slice(-90);
+      savePracticeSnapshot(snap);
     }
     const changed = !state.snap || state.snap.id !== snap.id || state.snap.revision !== snap.revision;
     if (changed) {
@@ -2837,7 +2874,7 @@
         let snap;
         if (state.stateless) {
           const record = JSON.parse(saved);
-          if (!record || typeof record !== "object" || !record.resume) throw new Error("Invalid practice save");
+          if (!record || typeof record !== "object" || !validPracticeReplay(record.resume)) throw new Error("Invalid practice save");
           snap = await api("/api/state", {resume:record.resume});
           if (!validSnapshot(snap)) throw new Error("Incomplete restored game");
           snap.coachReviews = [...savedReviews(record.reviews), ...savedReviews(snap.coachReviews)];

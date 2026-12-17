@@ -561,14 +561,24 @@ class Handler(BaseHTTPRequestHandler):
         self._json(dict(error=text), status)
 
     def _body(self) -> dict:
-        length = int(self.headers.get("Content-Length", 0) or 0)
-        if length < 0 or length > 1_000_000:
-            raise ValueError("request too large")
-        raw = self.rfile.read(length) if length else b"{}"
-        value = json.loads(raw or b"{}")
-        if not isinstance(value, dict):
-            raise ValueError("expected a JSON object")
-        return value
+        try:
+            if self.headers.get("Transfer-Encoding"):
+                raise ValueError("send JSON with Content-Length")
+            length = int(self.headers.get("Content-Length", 0) or 0)
+            if length < 0 or length > 1_000_000:
+                raise ValueError("request too large")
+            raw = self.rfile.read(length) if length else b"{}"
+            if length and len(raw) != length:
+                raise ValueError("incomplete request body")
+            value = json.loads(raw or b"{}")
+            if not isinstance(value, dict):
+                raise ValueError("expected a JSON object")
+            return value
+        except (ValueError, OSError):
+            # An unread or truncated body must not become the next request on
+            # an HTTP/1.1 connection. The browser can retry on a fresh connection.
+            self.close_connection = True
+            raise
 
     # ------------------------------------------------------------------ routes
 

@@ -8,7 +8,7 @@ const app = fs.readFileSync(path.join(__dirname, '../catanbot/web/static/app.js'
 // Isolate request/state behavior without a browser or production test hooks.
 const hooks = `
   renderAll = renderTurnPill = renderControls = renderDice = renderHand = renderCoach = renderEvaluation = () => {};
-  globalThis.trainer = { state, api, sendAction, startMatch, renderDiscard, renderTrade, poll, applySnapshot, savedReviews, savedEvents, onBoardKeydown, syncBoardTargetFocus, bind, reviewMoveLabel, reviewFact, openLegacyModal, closeLegacyModal, handleModalKeyboard, capturePickerFocus, restorePickerFocus, canDiscardCard, openDiscard, resumeOrStartMatch, playNextLeg, resignGame, refreshInteractivePanels };
+  globalThis.trainer = { state, api, sendAction, startMatch, renderDiscard, renderTrade, poll, applySnapshot, savedReviews, savedEvents, onBoardKeydown, syncBoardTargetFocus, bind, reviewMoveLabel, reviewFact, openLegacyModal, closeLegacyModal, handleModalKeyboard, capturePickerFocus, restorePickerFocus, canDiscardCard, openDiscard, resumeOrStartMatch, playNextLeg, resignGame, refreshInteractivePanels, validPracticeReplay };
 `;
 assert.ok(app.includes('  boot();'), 'the app bootstrap must remain discoverable');
 
@@ -213,8 +213,8 @@ test('older snapshots cannot roll an existing game backward', () => {
 test('public replay is saved even if configuration was unavailable', () => {
   const f = fixture(() => { throw new Error('unexpected request'); });
   f.state.configLoaded = false;
-  const resume = { version: 1, id: 'old-game', seed: 42, actions: [0, 1] };
-  f.applySnapshot(snapshot({ revision: 2, resume }));
+  const resume = { version: 1, id: 'a'.repeat(32), seed: 42, actions: [0, 1] };
+  f.applySnapshot(snapshot({ id: resume.id, revision: 2, resume }));
   assert.equal(f.state.stateless, true);
   assert.equal(JSON.parse(f.storage.get('clairoPracticeSave')).resume.seed, 42);
 });
@@ -223,11 +223,12 @@ test('malformed saved review rows and events are skipped without losing the game
   const f = fixture(() => { throw new Error('unexpected request'); });
   const move = { label: 'Road', type: 'BUILD_ROAD', preference: .5 };
   const review = { revision: 0, chosen: move, recommended: move };
+  f.state.snap.id = 'a'.repeat(32);
   f.state.snap.coachReviews = [null, {}, review];
   f.state.snap.events = [null, {}, { actor: 'human', text: 'Placed road' }];
   f.state.stateless = true;
-  const resume = { version: 1, id: 'old-game', seed: 42, actions: [0, 1] };
-  f.applySnapshot(snapshot({ revision: 2, resume, coachReviews: [null], events: [null] }));
+  const resume = { version: 1, id: 'a'.repeat(32), seed: 42, actions: [0, 1] };
+  f.applySnapshot(snapshot({ id: resume.id, revision: 2, resume, coachReviews: [null], events: [null] }));
   assert.equal(f.state.snap.coachReviews.length, 1);
   assert.equal(f.state.snap.coachReviews[0].revision, 0);
   assert.equal(f.state.snap.events.length, 1);
@@ -600,5 +601,101 @@ test('Knight and Road Building return keyboard focus to the active board target'
     assert.equal(roving.getAttribute('tabindex'), '0');
     assert.equal(first.getAttribute('tabindex'), '-1');
     assert.equal(f.state.boardFocusPending, false);
+  }
+});
+
+
+test('practice replay validation rejects malformed saves and keeps the current game', () => {
+  const f = fixture(() => response(snapshot()));
+  const valid = { version: 1, id: 'a'.repeat(32), seed: 0, actions: [0, 999], resigned: false };
+  assert.equal(f.validPracticeReplay(valid), true);
+  for (const bad of [{ seed: -1 }, { seed: 2 ** 31 }, { id: 'bad' }, { version: 2 },
+    { actions: [-1] }, { actions: [1.5] }, { actions: [true] }, { actions: [1000] },
+    { actions: new Array(4097).fill(0) }, { resigned: 'false' }]) {
+    const resume = { ...valid, ...bad };
+    assert.equal(f.validPracticeReplay(resume), false);
+    const previous = f.state.snap;
+    assert.throws(() => f.applySnapshot(snapshot({ id: valid.id, resume })), /replay was invalid/);
+    assert.equal(f.state.snap, previous);
+    assert.equal(f.storage.has('clairoPracticeSave'), false);
+  }
+});
+
+test('an older tab preserves a newer same-game save while new games replace it', () => {
+  const f = fixture(() => response(snapshot()));
+  const id = 'b'.repeat(32);
+  const resume = { version: 1, id, seed: 123, actions: [0, 1] };
+  const newer = { resume: { ...resume, actions: [0, 1, 2, 3] }, revision: 4, reviews: [], events: [] };
+  f.storage.set('clairoPracticeSave', JSON.stringify(newer));
+  f.applySnapshot(snapshot({ id, revision: 2, resume }));
+  assert.equal(f.state.snap.revision, 2);
+  assert.equal(JSON.parse(f.storage.get('clairoPracticeSave')).revision, 4);
+  const freshId = 'c'.repeat(32);
+  f.applySnapshot(snapshot({ id: freshId, revision: 0, resume: { ...resume, id: freshId, actions: [] } }));
+  assert.equal(JSON.parse(f.storage.get('clairoPracticeSave')).resume.id, freshId);
+});
+
+test('repeated same-revision public snapshots do not duplicate saved events', () => {
+  const f = fixture(() => response(snapshot()));
+  const id = 'd'.repeat(32), resume = { version: 1, id, seed: 123, actions: [0] };
+  const event = { actor: 'human', text: 'Built a road', t: 1 };
+  f.applySnapshot(snapshot({ id, revision: 1, resume, events: [event] }));
+  f.applySnapshot(snapshot({ id, revision: 1, resume, events: [event] }));
+  assert.equal(f.state.snap.events.length, 1);
+  assert.equal(JSON.parse(f.storage.get('clairoPracticeSave')).events.length, 1);
+});
+
+test('Reset cannot open or replace a game while a request is pending', async () => {
+  const reply = deferred();
+  const f = fixture(() => reply.promise);
+  f.bind();
+  const current = f.state.snap;
+  const pending = f.sendAction(3);
+  f.node('#newGameBtn').onclick();
+  assert.equal(f.node('#resetPane').open, false);
+  assert.equal(await f.startMatch({ fromReset: true }), false);
+  assert.equal(f.calls.length, 1);
+  reply.reject(new Error('Offline'));
+  await pending;
+  assert.equal(f.state.snap, current);
+  f.node('#newGameBtn').onclick();
+  assert.equal(f.node('#resetPane').open, true);
+});
+
+
+test('divergent same-game tabs cannot replace the saved branch at higher revisions', () => {
+  const f = fixture(() => response(snapshot()));
+  const id = 'e'.repeat(32), resume = { version: 1, id, seed: 123, actions: [0, 1, 2] };
+  const original = JSON.stringify({ resume, revision: 3, events: [], reviews: [] });
+  f.storage.set('clairoPracticeSave', original);
+  f.applySnapshot(snapshot({ id, revision: 4, resume: { ...resume, actions: [0, 9, 8, 7] } }));
+  assert.equal(f.storage.get('clairoPracticeSave'), original);
+  assert.match(f.node('#toast').textContent, /Another tab changed this game. Reload or reset/);
+  assert.equal(f.state.saveConflictId, id);
+  const firstToastTimer = f.state.toastTimer;
+  f.applySnapshot(snapshot({ id, revision: 5, resume: { ...resume, actions: [0, 9, 8, 7, 6] } }));
+  assert.equal(f.storage.get('clairoPracticeSave'), original);
+  assert.equal(f.state.toastTimer, firstToastTimer);
+});
+
+test('a resigned replay survives a stale non-resigned retry with the same history', () => {
+  const f = fixture(() => response(snapshot()));
+  const id = 'f'.repeat(32), resume = { version: 1, id, seed: 123, actions: [0, 1], resigned: true };
+  const original = JSON.stringify({ resume, revision: 3, events: [], reviews: [] });
+  f.storage.set('clairoPracticeSave', original);
+  f.applySnapshot(snapshot({ id, revision: 3, resume: { ...resume, resigned: false } }));
+  assert.equal(f.storage.get('clairoPracticeSave'), original);
+  assert.equal(f.state.saveConflictId, id);
+});
+
+test('identical retries and saved-prefix extensions still save normally', () => {
+  for (const actions of [[0, 1], [0, 1, 2, 3]]) {
+    const f = fixture(() => response(snapshot()));
+    const id = '1'.repeat(32), resume = { version: 1, id, seed: 123, actions: [0, 1] };
+    f.storage.set('clairoPracticeSave', JSON.stringify({ resume, revision: 2, events: [], reviews: [] }));
+    f.applySnapshot(snapshot({ id, revision: actions.length, resume: { ...resume, actions } }));
+    assert.deepEqual(JSON.parse(f.storage.get('clairoPracticeSave')).resume.actions, actions);
+    assert.equal(f.state.saveConflictId, null);
+    assert.doesNotMatch(f.node('#toast').textContent, /Another tab/);
   }
 });

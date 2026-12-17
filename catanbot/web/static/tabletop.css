@@ -378,7 +378,8 @@
 @media (max-width: 700px) {
   .training.has-evaluation #board { left: 30px; width: calc(100% - 30px); }
   .training.has-evaluation .evaluation-panel { left: 3px; width: 24px; gap: 5px; }
-  .evaluation-label { display: none; }
+  .evaluation-label { font-size: 9px; }
+  .evaluation-label-detail { display: none; }
   .evaluation-track { width: 12px; height: 120px; }
   .evaluation-value { font-size: 9px; }
 }
