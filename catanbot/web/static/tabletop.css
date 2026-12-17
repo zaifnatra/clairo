@@ -426,3 +426,9 @@
 @media (max-width: 700px) {
   .training .controls-dock .dock-free-tag { grid-column: 1 / -1; justify-self: center; }
 }
+
+/* Small review text stays readable against the ivory pane. */
+.review-header p, #reviewHelp, .decision-turn, .review-footer, .review-empty,
+.decision-comparison h3, .decision-comparison p:not(.decision-action),
+.decision-comparison .decision-preference { color: #626e59; }
+.training .decision-row summary:focus-visible { outline-offset: -3px; }

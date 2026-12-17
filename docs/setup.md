@@ -81,4 +81,5 @@ road, settlement, or city. Escape cancels a selection or closes a menu.
 The bundled main and opening weights come from [jho925/clairo](https://github.com/jho925/clairo).
 The public trainer uses the policies directly, without search or additional training.
 Written tips are board facts and predefined strategy prompts, not the model's own reasoning.
+The original model reads both players' resource hands; its win estimate is uncalibrated.
 This version uses Clairo's 1v1 rules: 15 VP, balanced dice, and discarding above 9 cards.

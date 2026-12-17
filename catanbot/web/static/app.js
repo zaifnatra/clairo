@@ -498,7 +498,7 @@
       if (oldId && oldId !== snap.id) {
         api("/api/close", { game: oldId }).catch(() => {});
       }
-      toast(TRAINING ? "Place your first settlement." : "Game 1 of 2 — you play Red and go first.");
+      toast(TRAINING ? "Board ready." : "Game 1 of 2 — you play Red and go first.");
       return true;
     } catch (error) {
       state.startupError = error.message;
@@ -656,10 +656,12 @@
     } catch (_) { toast("Browser saving is unavailable. Download your decision journal before leaving.", true); }
   }
 
-  function savedReviews(value) {
+  function savedReviews(value, maxRevision = Infinity) {
     const validMove = move => move && typeof move === "object" && typeof move.label === "string"
-      && typeof move.type === "string" && Number.isFinite(move.preference);
-    return Array.isArray(value) ? value.filter(review => review && Number.isInteger(review.revision)
+      && typeof move.type === "string" && Number.isFinite(move.preference)
+      && Number.isInteger(move.rank) && move.rank > 0;
+    return Array.isArray(value) ? value.filter(review => review && Number.isInteger(review.revision) && review.revision >= 0 && review.revision <= maxRevision
+      && Number.isInteger(review.turn) && review.turn > 0 && typeof review.matched === "boolean"
       && validMove(review.chosen) && validMove(review.recommended)).slice(-4096) : [];
   }
 
@@ -677,8 +679,8 @@
     else if (!state.configLoaded && snap.training) state.stateless = false;
     if (state.stateless && snap.resume) {
       const previous = state.snap?.id === snap.id ? state.snap : null;
-      const reviews = new Map(savedReviews(previous?.coachReviews).map(r => [r.revision, r]));
-      for (const review of savedReviews(snap.coachReviews)) reviews.set(review.revision, review);
+      const reviews = new Map(savedReviews(previous?.coachReviews, snap.revision).map(r => [r.revision, r]));
+      for (const review of savedReviews(snap.coachReviews, snap.revision)) reviews.set(review.revision, review);
       snap.coachReviews = [...reviews.values()].sort((a, b) => a.revision - b.revision);
       snap.events = previous?.revision === snap.revision ? savedEvents(previous.events)
         : [...savedEvents(previous?.events), ...savedEvents(snap.events)].slice(-90);
@@ -832,7 +834,7 @@
   function renderLogCards(cards) {
     if (!Array.isArray(cards) || !cards.length) return "";
     return `<span class="log-cards">${cards.map((res) => {
-      const palette = RES[res];
+      const palette = RESOURCES.includes(res) ? RES[res] : null;
       if (!palette) return "";
       return `<span class="log-card" style="background:${palette.lo}" title="${palette.name}"><svg><use href="#${palette.icon}"/></svg></span>`;
     }).join("")}</span>`;
@@ -858,7 +860,7 @@
       } else if (event.cards) {
         body += ` ${renderLogCards(event.cards)}`;
       }
-      return `<div class="log-row"><span class="log-mark ${cls}">${escapeHtml(mark)}</span><span class="log-text">${body}</span></div>`;
+      return `<div class="log-row"><span class="log-mark ${escapeHtml(cls)}">${escapeHtml(mark)}</span><span class="log-text">${body}</span></div>`;
     }).join("");
     log.scrollTop = log.scrollHeight;
   }
@@ -1342,10 +1344,13 @@
     return fact ? fact.split(". ")[0].replace(/\.$/, "") + "." : "";
   }
 
-  function openDecisionReview() {
-    const reviews = state.snap?.coachReviews || [];
+  let reviewOpener = null;
+
+  function openDecisionReview(opener) {
+    reviewOpener = opener && typeof opener.focus === "function" ? opener : document.activeElement;
+    const reviews = savedReviews(state.snap?.coachReviews, state.snap?.revision);
     const matched = reviews.filter(r => r.matched).length;
-    $("#reviewSummary").textContent = `${reviews.length} decisions · ${matched} matched Clairo`;
+    $("#reviewSummary").textContent = `${reviews.length} ${reviews.length === 1 ? "decision" : "decisions"} · ${matched} matched Clairo`;
     $("#reviewDownload").disabled = !reviews.length;
     $("#reviewList").innerHTML = reviews.length ? [...reviews].reverse().map(r => `
       <details class="decision-row">
@@ -1370,7 +1375,9 @@
     const snap = state.snap;
     if (!snap) return;
     const blob = new Blob([JSON.stringify({ seed: snap.config.seed, rules: "Clairo 1v1, 15 VP",
-      note: "Policy preferences, not move-value grades", reviews: snap.coachReviews || [] }, null, 2)], {type: "application/json"});
+      model: "Clairo by jho925", source: "https://github.com/jho925/clairo",
+      site: "https://clairo-trainer.vercel.app/train",
+      note: "Policy preferences, not move-value grades", reviews: savedReviews(snap.coachReviews, snap.revision) }, null, 2)], {type: "application/json"});
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a"); a.href = url;
     a.download = `clairo-practice-${snap.config.seed}.json`; a.click();
@@ -1380,7 +1387,7 @@
   function renderCoach() {
     if (!TRAINING) return;
     const snap = state.snap;
-    const reviews = snap?.coachReviews || [];
+    const reviews = savedReviews(snap?.coachReviews, snap?.revision);
     $("#reviewCount").textContent = reviews.length;
     const content = $("#coachContent");
     if (!snap) {
@@ -1825,7 +1832,7 @@
     panel.style.setProperty("--human-share", `${probability * 100}%`);
     panel.setAttribute("aria-busy", String(state.busy || state.starting));
     panel.classList.toggle("updating", state.busy || state.starting);
-    panel.title = `You: ${display} · Clairo: ${botDisplay}. Clairo's model estimate; dice and hidden cards can change the outcome.`;
+    panel.title = `You: ${display} · Clairo: ${botDisplay}. Clairo's estimate uses both players' resource hands. Dice and hidden cards can change the outcome.`;
     $("#evaluationValue").textContent = display;
     $("#evaluationTrack").setAttribute("aria-valuenow", String(percent));
     $("#evaluationTrack").setAttribute("aria-valuetext", `${display} estimated chance for you`);
@@ -2713,8 +2720,9 @@
 
   function bind() {
     $("#coachReviewTab").onclick = openDecisionReview;
-    $("#practiceReviewBtn").onclick = () => { closeAllModals(); openDecisionReview(); };
+    $("#practiceReviewBtn").onclick = () => { const opener = document.activeElement; closeAllModals(); openDecisionReview(opener); };
     $("#reviewClose").onclick = () => $("#reviewPane").close();
+    $("#reviewPane").addEventListener("close", () => { restoreControlFocus(reviewOpener); reviewOpener = null; });
     $("#reviewDownload").onclick = downloadDecisionReview;
     $("#authForm").addEventListener("submit", submitAuth);
     for (const tab of $$("[data-auth-tab]")) {
@@ -2860,7 +2868,7 @@
         expectedId = record.resume.id;
         snap = await api("/api/state", {resume:record.resume});
         if (!validSnapshot(snap)) throw new Error("Incomplete restored game.");
-        snap.coachReviews = [...savedReviews(record.reviews), ...savedReviews(snap.coachReviews)];
+        snap.coachReviews = [...savedReviews(record.reviews, snap.revision), ...savedReviews(snap.coachReviews, snap.revision)];
         snap.events = [...savedEvents(record.events), ...savedEvents(snap.events)].slice(-90);
       } else {
         expectedId = saved;

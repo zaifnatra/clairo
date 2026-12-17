@@ -8,7 +8,7 @@ const app = fs.readFileSync(path.join(__dirname, '../catanbot/web/static/app.js'
 // Isolate request/state behavior without a browser or production test hooks.
 const hooks = `
   renderAll = renderTurnPill = renderControls = renderDice = renderHand = renderCoach = renderEvaluation = () => {};
-  globalThis.trainer = { state, api, sendAction, startMatch, renderDiscard, renderTrade, poll, applySnapshot, savedReviews, savedEvents, onBoardKeydown, syncBoardTargetFocus, bind, reviewMoveLabel, reviewFact, openLegacyModal, closeLegacyModal, handleModalKeyboard, capturePickerFocus, restorePickerFocus, canDiscardCard, openDiscard, resumeOrStartMatch, playNextLeg, resignGame, refreshInteractivePanels, validPracticeReplay, initializePracticeGame, restorePracticeGame };
+  globalThis.trainer = { state, api, sendAction, startMatch, renderDiscard, renderTrade, poll, applySnapshot, savedReviews, savedEvents, onBoardKeydown, syncBoardTargetFocus, bind, reviewMoveLabel, reviewFact, openLegacyModal, closeLegacyModal, handleModalKeyboard, capturePickerFocus, restorePickerFocus, canDiscardCard, openDiscard, resumeOrStartMatch, playNextLeg, resignGame, refreshInteractivePanels, validPracticeReplay, initializePracticeGame, restorePracticeGame, openDecisionReview, downloadDecisionReview, renderLog };
 `;
 assert.ok(app.includes('  boot();'), 'the app bootstrap must remain discoverable');
 
@@ -34,7 +34,7 @@ function response(value, status = 200) {
 }
 
 function fixture(transport, { realHand = false, realControls = false, realCoach = false, legacy = false } = {}) {
-  const nodes = new Map(), timers = new Map(), calls = [], listeners = new Map();
+  const nodes = new Map(), timers = new Map(), calls = [], listeners = new Map(), blobs = [];
   let timerId = 0;
   const document = { activeElement: null };
   const node = selector => {
@@ -60,8 +60,8 @@ function fixture(transport, { realHand = false, realControls = false, realCoach 
   };
   const storage = new Map();
   const context = vm.createContext({
-    console, AbortController, location: { pathname: legacy ? '/' : '/train' }, window: { confirm: () => true }, performance: { now: () => 0 },
-    document: Object.assign(document, { querySelector: node,
+    console, AbortController, Blob, URL: { createObjectURL(blob) { blobs.push(blob); return "blob:test"; }, revokeObjectURL() {} }, location: { pathname: legacy ? '/' : '/train' }, window: { confirm: () => true }, performance: { now: () => 0 },
+    document: Object.assign(document, { createElement: () => ({click() {}}), querySelector: node,
       querySelectorAll: selector => selector === ".modal" ? [node("#winnerModal")]
         : selector === ".modal.open" ? [...nodes.values()].filter(element => element.id.endsWith("Modal") && element.classList.contains("open")) : [],
       addEventListener: (name, fn) => listeners.set(name, fn) }),
@@ -82,7 +82,7 @@ function fixture(transport, { realHand = false, realControls = false, realCoach 
   vm.runInContext(app.replace('  boot();', selectedHooks), context);
   context.trainer.state.snap = snapshot();
   if (realCoach) context.document.body = node('#body');
-  return { ...context.trainer, node, calls, storage, listeners, document,
+  return { ...context.trainer, node, calls, storage, listeners, document, blobs,
     timeout() { for (const timer of timers.values()) if (timer.ms === 45000) timer.callback(); } };
 }
 
@@ -223,8 +223,8 @@ test('public replay is saved even if configuration was unavailable', () => {
 
 test('malformed saved review rows and events are skipped without losing the game', () => {
   const f = fixture(() => { throw new Error('unexpected request'); });
-  const move = { label: 'Road', type: 'BUILD_ROAD', preference: .5 };
-  const review = { revision: 0, chosen: move, recommended: move };
+  const move = { label: 'Road', type: 'BUILD_ROAD', preference: .5, rank: 1 };
+  const review = { revision: 0, turn: 1, matched: true, chosen: move, recommended: move };
   f.state.snap.id = 'a'.repeat(32);
   f.state.snap.coachReviews = [null, {}, review];
   f.state.snap.events = [null, {}, { actor: 'human', text: 'Placed road' }];
@@ -770,4 +770,84 @@ test('fresh-start failure keeps its coach retry separate from saved-game recover
   assert.match(f.node('#coachContent').innerHTML, /id="retryStart"/);
   assert.doesNotMatch(f.node('#coachContent').innerHTML, /Retry saved game/);
   assert.equal(typeof f.node('#retryStart').onclick, 'function');
+});
+
+
+function decision(overrides = {}) {
+  const move = { label: 'Road <safe>', type: 'BUILD_ROAD', preference: .5, rank: 1 };
+  return { revision: 1, turn: 1, matched: true, chosen: move, recommended: move, ...overrides };
+}
+
+test('journal and export omit malformed rows and escape valid move text', async () => {
+  const f = fixture(() => response(snapshot()));
+  f.state.snap.coachReviews = [null, {}, decision(), decision({ turn: '<img src=x onerror=bad()>' }),
+    decision({ chosen: { label: 'Road', type: 'BUILD_ROAD', preference: .5, rank: '<img>' } }),
+    decision({ matched: 'false' })];
+  f.openDecisionReview();
+  assert.equal(f.node('#reviewSummary').textContent, '1 decision · 1 matched Clairo');
+  assert.match(f.node('#reviewList').innerHTML, /Road &lt;safe&gt;/);
+  assert.doesNotMatch(f.node('#reviewList').innerHTML, /undefined|<img/);
+  f.downloadDecisionReview();
+  const record = JSON.parse(await f.blobs[0].text());
+  assert.equal(record.seed, 123);
+  assert.equal(record.model, 'Clairo by jho925');
+  assert.equal(record.source, 'https://github.com/jho925/clairo');
+  assert.equal(record.site, 'https://clairo-trainer.vercel.app/train');
+  assert.equal(record.reviews.length, 1);
+  assert.equal(record.reviews[0].turn, 1);
+});
+
+test('review closes back to its control or visible Reset after winner is hidden', () => {
+  const f = fixture(() => response(snapshot()));
+  f.bind();
+  const review = f.node('#coachReviewTab');
+  review.focus();
+  f.openDecisionReview();
+  f.node('#reviewClose').onclick();
+  assert.equal(f.document.activeElement, review);
+  const winnerReview = f.node('#practiceReviewBtn');
+  f.node('#winnerModal').classList.add('open');
+  winnerReview.focus();
+  winnerReview.onclick();
+  winnerReview.hidden = true;
+  f.node('#reviewClose').onclick();
+  assert.equal(f.document.activeElement, f.node('#newGameBtn'));
+});
+
+test('log actor metadata cannot create markup attributes', () => {
+  const f = fixture(() => response(snapshot()));
+  f.state.snap.events = [{ actor: 'bad" onclick="evil()', text: '<img src=x>', cards: 'invalid' }];
+  f.renderLog();
+  assert.match(f.node('#log').innerHTML, /bad&amp;|bad&quot;/);
+  assert.match(f.node('#log').innerHTML, /&lt;img src=x&gt;/);
+  assert.doesNotMatch(f.node('#log').innerHTML, /class="log-mark bad" onclick=/);
+});
+
+test('fresh reset clears journal and announces the board without stale placement instructions', async () => {
+  const id = '4'.repeat(32), resume = { version: 1, id, seed: 123, actions: [] };
+  const f = fixture(url => response(url === '/api/new' ? snapshot({ id, revision: 0, resume }) : {}));
+  f.state.snap.coachReviews = [decision()];
+  assert.equal(await f.startMatch({ fromReset: true }), true);
+  assert.equal(f.state.snap.coachReviews.length, 0);
+  assert.equal(JSON.parse(f.storage.get('clairoPracticeSave')).reviews.length, 0);
+  assert.equal(f.node('#toast').textContent, 'Board ready.');
+});
+
+
+test('future saved decisions are omitted from restored journal metadata', () => {
+  const f = fixture(() => response(snapshot()));
+  const id = '5'.repeat(32), resume = { version: 1, id, seed: 123, actions: [0, 1] };
+  f.applySnapshot(snapshot({ id, revision: 2, resume, coachReviews: [decision(), decision({ revision: 99 })] }));
+  assert.equal(f.state.snap.coachReviews.length, 1);
+  f.openDecisionReview();
+  assert.doesNotMatch(f.node('#reviewList').innerHTML, /undefined/);
+  assert.equal(JSON.parse(f.storage.get('clairoPracticeSave')).reviews.length, 1);
+});
+
+test('log cards ignore prototype keys and malformed resource metadata', () => {
+  const f = fixture(() => response(snapshot()));
+  f.state.snap.events = [{ actor: 'human', text: 'Gained cards', cards: ['__proto__', 'constructor', {}, 'wood'] }];
+  f.renderLog();
+  assert.doesNotMatch(f.node('#log').innerHTML, /undefined|__proto__|constructor/);
+  assert.match(f.node('#log').innerHTML, /i-wood/);
 });

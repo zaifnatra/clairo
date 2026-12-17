@@ -28,8 +28,9 @@ flowchart TD
 The model runs on CPU in a Python/C++ server on Vercel Hobby. No paid AI API or
 new model training. Your game and reviews are saved in your browser.
 
-The bar on the left shows Clairo's **estimated chance of winning** from your view.
-Dice and hidden cards can change it. Hint percentages show **move preference**.
+The bar on the left shows Clairo's **estimated chance of winning** for you.
+The original model uses both players' resource hands. Dice and hidden cards can
+change the outcome. Hint percentages show **move preference**.
 The short tips come from game facts and predefined prompts.
 
 ## Run it yourself
