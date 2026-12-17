@@ -66,6 +66,7 @@
     configLoaded: false,
     startupError: "",
     saveConflictId: null,
+    practiceSaveError: "",
     pendingPracticeSave: null,
     pendingPracticeStateless: false,
   };
@@ -465,6 +466,7 @@
     const previous = state.snap;
     const fromReset = options.fromReset === true;
     state.startupError = "";
+    state.practiceSaveError = "";
     syncResetControls();
     if (!fromReset) {
       closeAllModals();
@@ -481,6 +483,7 @@
       if (oldId) payload.reuseBotFrom = oldId;
       const snap = await api("/api/new", payload);
       if (!validSnapshot(snap)) throw new Error("The game response was incomplete. Try again.");
+      publicReplayForSnapshot(snap);
       state.pendingMatch = null;
       state.winnerId = null;
       state.mode = null;
@@ -493,12 +496,12 @@
       state.startupError = "";
       if (TRAINING && !state.stateless) {
         try { localStorage.setItem("clairoPractice", snap.id); }
-        catch (_) { toast("Browser saving is unavailable. Download your decisions before leaving.", true); }
+        catch (_) { state.practiceSaveError = "Browser saving is unavailable. Download your decisions before leaving."; toast(state.practiceSaveError, true); }
       }
       if (oldId && oldId !== snap.id) {
         api("/api/close", { game: oldId }).catch(() => {});
       }
-      toast(TRAINING ? "Board ready." : "Game 1 of 2 — you play Red and go first.");
+      toast(TRAINING ? state.practiceSaveError || "Board ready." : "Game 1 of 2 — you play Red and go first.", TRAINING && Boolean(state.practiceSaveError));
       return true;
     } catch (error) {
       state.startupError = error.message;
@@ -513,6 +516,10 @@
       refreshInteractivePanels();
       if (fromReset && state.startupError && $("#resetPane").open) {
         $(Number.isInteger(options.seed) ? "#restartBoardBtn" : "#freshBoardBtn").focus();
+      } else if (fromReset && !state.startupError && (!document.activeElement || document.activeElement === document.body || document.activeElement.isConnected === false)) {
+        const targets = state.snap?.turn.initial ? [...$("#board").querySelectorAll("[data-kind]")].filter(usableFocusTarget) : [];
+        if (targets.length) focusBoardTarget(targets[0], targets);
+        else restoreControlFocus(null);
       }
     }
   }
@@ -655,7 +662,8 @@
       localStorage.setItem("clairoPracticeSave", JSON.stringify({resume:snap.resume, revision:snap.revision,
         reviews:snap.coachReviews, events:snap.events}));
       state.saveConflictId = null;
-    } catch (_) { toast("Browser saving is unavailable. Download your decision journal before leaving.", true); }
+      state.practiceSaveError = "";
+    } catch (_) { state.practiceSaveError = "Browser saving is unavailable. Download your decisions before leaving."; toast(state.practiceSaveError, true); }
   }
 
   function savedReviews(value, maxRevision = Infinity) {
@@ -672,13 +680,28 @@
       && typeof event.actor === "string").slice(-90) : [];
   }
 
+  function syncTrainingLink() {
+    if (!TRAINING) return;
+    const link = $("#trainingLink");
+    link.textContent = state.stateless ? "Source code" : "Play a match";
+    link.href = state.stateless ? "https://github.com/zaifnatra/clairo" : "/";
+    link.target = state.stateless ? "_blank" : "";
+    link.rel = state.stateless ? "noopener" : "";
+  }
+
+  function publicReplayForSnapshot(snap) {
+    const publicReplay = validPracticeReplay(snap.resume) && snap.resume.id === snap.id;
+    if ((snap.resume != null || state.stateless) && !publicReplay) throw new Error("The practice replay was invalid. Try again.");
+    return publicReplay;
+  }
+
   function applySnapshot(snap) {
     if (!validSnapshot(snap)) throw new Error("The game response was incomplete. Try again.");
     if (state.snap?.id === snap.id && snap.revision < state.snap.revision) return;
-    const publicReplay = validPracticeReplay(snap.resume) && snap.resume.id === snap.id;
-    if ((snap.resume != null || state.stateless) && !publicReplay) throw new Error("The practice replay was invalid. Try again.");
+    const publicReplay = publicReplayForSnapshot(snap);
     if (publicReplay) state.stateless = true;
     else if (!state.configLoaded && snap.training) state.stateless = false;
+    syncTrainingLink();
     if (state.stateless && snap.resume) {
       const previous = state.snap?.id === snap.id ? state.snap : null;
       const reviews = new Map(savedReviews(previous?.coachReviews, snap.revision).map(r => [r.revision, r]));
@@ -2930,14 +2953,7 @@
       $("#practiceReviewBtn").classList.remove("hidden");
       $("#accountBtn").classList.add("hidden");
       $("#presetSelect").classList.add("hidden");
-      $("#trainingLink").textContent = "Play a match";
-      $("#trainingLink").href = "/";
-      if (state.stateless) {
-        $("#trainingLink").textContent = "Source code";
-        $("#trainingLink").href = "https://github.com/zaifnatra/clairo";
-        $("#trainingLink").target = "_blank";
-        $("#trainingLink").rel = "noopener";
-      }
+      syncTrainingLink();
       $("#newGameBtn").textContent = "Reset";
       $("#newGameBtn").title = "Restart this board or deal a new one";
       $("#newGameBtn").setAttribute("aria-haspopup", "dialog");

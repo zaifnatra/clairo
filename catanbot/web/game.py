@@ -1066,7 +1066,7 @@ class GameSession:
             discarding=bool(game.is_discarding),
             movingRobber=bool(game.is_moving_robber),
             roadBuilding=bool(game.is_road_building),
-            freeRoads=int(self.free_roads),
+            freeRoads=min(int(self.free_roads), int(game.player(current).roads_available)),
             remainingDiscards=remaining,
             hasRolled=bool(game.player(self.human_seat).has_rolled),
             over=over,

@@ -33,7 +33,7 @@ function response(value, status = 200) {
   return { ok: status < 400, status, statusText: 'Error', json: async () => value };
 }
 
-function fixture(transport, { realHand = false, realControls = false, realCoach = false, legacy = false } = {}) {
+function fixture(transport, { realHand = false, realControls = false, realCoach = false, legacy = false, storageWritesFail = false } = {}) {
   const nodes = new Map(), timers = new Map(), calls = [], listeners = new Map(), blobs = [];
   let timerId = 0;
   const document = { activeElement: null };
@@ -65,7 +65,7 @@ function fixture(transport, { realHand = false, realControls = false, realCoach 
       querySelectorAll: selector => selector === ".modal" ? [node("#winnerModal")]
         : selector === ".modal.open" ? [...nodes.values()].filter(element => element.id.endsWith("Modal") && element.classList.contains("open")) : [],
       addEventListener: (name, fn) => listeners.set(name, fn) }),
-    localStorage: { setItem: (key, value) => storage.set(key, value), getItem: key => storage.get(key) },
+    localStorage: { setItem: (key, value) => { if (storageWritesFail) throw new Error('Storage blocked'); storage.set(key, value); }, getItem: key => storage.get(key) },
     setTimeout: (callback, ms) => { const id = ++timerId; timers.set(id, { callback, ms }); return id; },
     clearTimeout: id => timers.delete(id),
     fetch: async (url, options) => {
@@ -219,6 +219,10 @@ test('public replay is saved even if configuration was unavailable', () => {
   f.applySnapshot(snapshot({ id: resume.id, revision: 2, resume }));
   assert.equal(f.state.stateless, true);
   assert.equal(JSON.parse(f.storage.get('clairoPracticeSave')).resume.seed, 42);
+  assert.equal(f.node('#trainingLink').textContent, 'Source code');
+  assert.equal(f.node('#trainingLink').href, 'https://github.com/zaifnatra/clairo');
+  assert.equal(f.node('#trainingLink').target, '_blank');
+  assert.equal(f.node('#trainingLink').rel, 'noopener');
 });
 
 test('malformed saved review rows and events are skipped without losing the game', () => {
@@ -897,4 +901,63 @@ test('pending old-record restore preserves a different reset save while same-rec
       assert.equal(f.state.saveConflictId, null);
     }
   }
+});
+
+
+test('invalid new-game replay keeps Reset open with the previous game and review', async () => {
+  const id = 'a'.repeat(32);
+  const f = fixture(() => response(snapshot({ id, revision: 0, resume: { version: 1, id, seed: -1, actions: [] } })));
+  const previous = f.state.snap;
+  previous.coachReviews = [decision()];
+  f.state.winnerId = 'old-winner';
+  f.node('#resetPane').showModal();
+  assert.equal(await f.startMatch({ fromReset: true }), false);
+  assert.equal(f.state.snap, previous);
+  assert.equal(f.state.snap.coachReviews.length, 1);
+  assert.equal(f.state.winnerId, 'old-winner');
+  assert.equal(f.node('#resetPane').open, true);
+  assert.match(f.node('#resetError').textContent, /replay was invalid/);
+  assert.equal(f.node('#freshBoardBtn').disabled, false);
+  assert.equal(f.document.activeElement, f.node('#freshBoardBtn'));
+});
+
+test('successful Reset in private storage preserves the saving warning', async () => {
+  const id = 'b'.repeat(32), resume = { version: 1, id, seed: 123, actions: [] };
+  const f = fixture(url => response(url === '/api/new' ? snapshot({ id, revision: 0, resume }) : {}), { storageWritesFail: true });
+  f.storage.set('clairoPracticeSave', 'previous save');
+  assert.equal(await f.startMatch({ fromReset: true }), true);
+  assert.equal(f.state.snap.id, id);
+  assert.equal(f.storage.get('clairoPracticeSave'), 'previous save');
+  assert.match(f.node('#toast').textContent, /Browser saving is unavailable/);
+  assert.equal(f.node('#toast').classList.contains('bad'), true);
+  assert.doesNotMatch(f.node('#toast').textContent, /Board ready/);
+});
+
+
+test('successful Reset focuses an initial board target or Reset after loading clears', async () => {
+  for (const hasTarget of [true, false]) {
+    const id = 'c'.repeat(32), resume = { version: 1, id, seed: 123, actions: [] };
+    const f = fixture(url => response(url === '/api/new' ? snapshot({ id, revision: 0, resume,
+      turn: { initial: true, humanTurn: true, over: false } }) : {}));
+    f.document.body = f.node('#body');
+    f.document.body.focus();
+    f.bind();
+    const target = f.node('#initialSettlement');
+    f.node('#board').querySelectorAll = () => hasTarget ? [target] : [];
+    f.node('#resetPane').showModal();
+    assert.equal(await f.startMatch({ fromReset: true }), true);
+    assert.equal(f.state.starting, false);
+    assert.equal(f.document.activeElement, hasTarget ? target : f.node('#newGameBtn'));
+    if (hasTarget) assert.equal(target.getAttribute('tabindex'), '0');
+  }
+});
+
+test('ordinary startup preserves its existing focus behavior', async () => {
+  const f = fixture(() => response(snapshot({ id: 'fresh-game', revision: 0 })), { realHand: true });
+  f.document.body = f.node('#body');
+  f.document.body.focus();
+  const target = f.node('#initialSettlement');
+  f.node('#board').querySelectorAll = () => [target];
+  assert.equal(await f.startMatch(), true);
+  assert.equal(f.document.activeElement, f.document.body);
 });
