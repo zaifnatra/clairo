@@ -8,7 +8,7 @@ const app = fs.readFileSync(path.join(__dirname, '../catanbot/web/static/app.js'
 // Isolate request/state behavior without a browser or production test hooks.
 const hooks = `
   renderAll = renderTurnPill = renderControls = renderDice = renderHand = renderCoach = renderEvaluation = () => {};
-  globalThis.trainer = { state, requestHint, api, sendAction, startMatch, renderDiscard, renderTrade, poll, applySnapshot, savedReviews, savedEvents, onBoardKeydown, syncBoardTargetFocus, bind, reviewMoveLabel, reviewFact, openLegacyModal, closeLegacyModal, handleModalKeyboard, capturePickerFocus, restorePickerFocus, canDiscardCard, openDiscard, resumeOrStartMatch, playNextLeg, resignGame, refreshInteractivePanels, validPracticeReplay, initializePracticeGame, restorePracticeGame, openDecisionReview, downloadDecisionReview, renderLog, onBoardClick, nearbyPlacementTarget };
+  globalThis.trainer = { state, openYearOfPlenty, renderYearOfPlenty, openMonopoly, requestHint, api, sendAction, startMatch, renderDiscard, renderTrade, poll, applySnapshot, savedReviews, savedEvents, onBoardKeydown, syncBoardTargetFocus, bind, reviewMoveLabel, reviewFact, openLegacyModal, closeLegacyModal, handleModalKeyboard, capturePickerFocus, restorePickerFocus, canDiscardCard, openDiscard, resumeOrStartMatch, playNextLeg, resignGame, refreshInteractivePanels, validPracticeReplay, initializePracticeGame, restorePracticeGame, openDecisionReview, downloadDecisionReview, renderLog, onBoardClick, nearbyPlacementTarget };
 `;
 assert.ok(app.includes('  boot();'), 'the app bootstrap must remain discoverable');
 
@@ -435,6 +435,76 @@ test('opening Record from a winner replaces the older overlay', () => {
   assert.equal(f.node('#statsModal').classList.contains('open'), true);
 });
 
+
+test('Year of Plenty resolves selected resources after action indices change', async () => {
+  for (const actions of [
+    [{ index: 3, type: 'END_TURN' }],
+    [{ index: 3, type: 'PLAY_YEAR_OF_PLENTY', value: ['ore', 'ore'] }],
+    [{ index: 3, type: 'END_TURN' }, { index: 7, type: 'PLAY_YEAR_OF_PLENTY', value: ['brick', 'wood'] }],
+  ]) {
+    const f = fixture(() => response(snapshot({ revision: 3 })), { legacy: true });
+    f.state.snap.actions = [{ index: 3, type: 'PLAY_YEAR_OF_PLENTY', value: ['wood', 'brick'] }];
+    f.openYearOfPlenty();
+    f.state.picker.picked = ['wood', 'brick'];
+    f.renderYearOfPlenty();
+    f.applySnapshot(snapshot({ revision: 2, actions }));
+    f.node('#yopConfirmBtn').onclick();
+    await new Promise(resolve => setImmediate(resolve));
+    const legal = actions.some(action => action.index === 7);
+    assert.equal(f.calls.length, legal ? 1 : 0);
+    if (legal) {
+      assert.equal(f.calls[0].body.index, 7);
+      assert.equal(f.calls[0].body.expectedType, 'PLAY_YEAR_OF_PLENTY');
+    } else {
+      assert.match(f.node('#toast').textContent, /no longer available/);
+      assert.equal(f.node('#pickerModal').classList.contains('open'), actions[0].type === 'PLAY_YEAR_OF_PLENTY');
+      if (actions[0].type === 'PLAY_YEAR_OF_PLENTY') assert.equal(f.state.picker.picked.length, 0);
+    }
+  }
+});
+
+test('Monopoly resolves the selected resource instead of a stale action index', async () => {
+  for (const actions of [
+    [{ index: 3, type: 'END_TURN' }],
+    [{ index: 3, type: 'PLAY_MONOPOLY', value: 'ore' }],
+    [{ index: 3, type: 'END_TURN' }, { index: 7, type: 'PLAY_MONOPOLY', value: 'wood' }],
+  ]) {
+    const f = fixture(() => response(snapshot({ revision: 3 })), { legacy: true });
+    const card = f.node('#monopolyWood');
+    card.dataset = { monopolyResource: 'wood' };
+    const selectAll = f.document.querySelectorAll;
+    f.document.querySelectorAll = selector => selector === '#pickerChoices [data-monopoly-resource]' ? [card] : selectAll(selector);
+    f.state.snap.actions = [{ index: 3, type: 'PLAY_MONOPOLY', value: 'wood' }];
+    f.openMonopoly();
+    f.applySnapshot(snapshot({ revision: 2, actions }));
+    card.onclick();
+    await new Promise(resolve => setImmediate(resolve));
+    const legal = actions.some(action => action.index === 7);
+    assert.equal(f.calls.length, legal ? 1 : 0);
+    if (legal) {
+      assert.equal(f.calls[0].body.index, 7);
+      assert.equal(f.calls[0].body.expectedType, 'PLAY_MONOPOLY');
+    } else {
+      assert.match(f.node('#toast').textContent, /no longer available/);
+      assert.equal(f.node('#pickerModal').classList.contains('open'), actions[0].type === 'PLAY_MONOPOLY');
+    }
+  }
+});
+
+test('pending development picker clicks preserve the dialog and send no action', () => {
+  const f = fixture(() => { throw new Error('Unexpected request'); });
+  f.state.snap.actions = [{ index: 3, type: 'PLAY_YEAR_OF_PLENTY', value: ['wood'] }];
+  f.openYearOfPlenty();
+  f.state.picker.picked = ['wood'];
+  f.renderYearOfPlenty();
+  for (const status of ['busy', 'starting']) {
+    f.state.busy = status === 'busy';
+    f.state.starting = status === 'starting';
+    f.node('#yopConfirmBtn').onclick();
+    assert.equal(f.node('#pickerModal').classList.contains('open'), true);
+    assert.equal(f.calls.length, 0);
+  }
+});
 
 test('tradable hand cards expose native keyboard controls and preserve resource preselection', () => {
   const f = fixture(() => { throw new Error('Unexpected request'); }, { realHand: true });
@@ -1388,6 +1458,39 @@ test('same-game same-revision snapshots preserve pending Hint ownership', async 
   assert.equal(f.state.coachLoading, false);
 });
 
+test('unavailable config ignores an empty public slot and restores the serverful save', async () => {
+  const f = fixture(url => {
+    assert.equal(url, '/api/state?game=old-game');
+    return response(snapshot({ training: true }));
+  }, { realHand: true, realCoach: true });
+  f.state.snap = null;
+  f.state.stateless = false;
+  f.state.configLoaded = false;
+  f.storage.set('clairoPractice', 'old-game');
+  f.storage.set('clairoPracticeSave', '');
+  await f.initializePracticeGame();
+  assert.equal(f.state.snap.id, 'old-game');
+  assert.equal(f.state.stateless, false);
+  assert.equal(f.state.pendingPracticeSave, null);
+  assert.deepEqual(f.calls.map(call => call.url), ['/api/state?game=old-game']);
+});
+
+test('unavailable config still preserves a nonempty malformed public save for recovery', async () => {
+  const f = fixture(() => { throw new Error('No request expected'); }, { realHand: true, realCoach: true });
+  f.state.snap = null;
+  f.state.stateless = false;
+  f.state.configLoaded = false;
+  f.storage.set('clairoPractice', 'old-game');
+  f.storage.set('clairoPracticeSave', '{broken');
+  await f.initializePracticeGame();
+  assert.equal(f.state.snap, null);
+  assert.equal(f.state.stateless, true);
+  assert.equal(f.state.pendingPracticeSave, '{broken');
+  assert.equal(f.storage.get('clairoPracticeSave'), '{broken');
+  assert.match(f.node('#controlsPanel').innerHTML, /Retry saved game/);
+  assert.equal(f.calls.length, 0);
+});
+
 test('initializer treats exactly empty browser-save slots as absent', async () => {
   const id = 'a'.repeat(32), resume = { version: 1, id, seed: 123, actions: [] };
   const f = fixture(() => response(snapshot({ id, revision: 0, training: true, resume })), { realHand: true, realCoach: true });
@@ -1399,4 +1502,72 @@ test('initializer treats exactly empty browser-save slots as absent', async () =
   assert.equal(f.state.snap.id, id);
   assert.equal(f.state.pendingPracticeSave, null);
   assert.deepEqual(f.calls.map(call => call.url), ['/api/new']);
+});
+
+
+test('failed automatic new-game request adopts an appeared save through one state request', async () => {
+  const initial = deferred(), id = 'b'.repeat(32), resume = { version: 1, id, seed: 123, actions: [0, 1] };
+  const f = fixture(url => url === '/api/new' ? initial.promise
+    : response(snapshot({ id, revision: 2, training: true, resume })), { realHand: true, realCoach: true });
+  f.state.snap = null;
+  f.state.stateless = true;
+  const pending = f.startMatch();
+  f.storage.set('clairoPracticeSave', JSON.stringify({ resume, revision: 2 }));
+  initial.resolve(response({ error: 'New game unavailable' }, 503));
+  assert.equal(await pending, true);
+  assert.equal(f.state.snap.id, id);
+  assert.equal(f.state.startupError, '');
+  assert.equal(f.state.pendingPracticeSave, null);
+  assert.deepEqual(f.calls.map(call => call.url), ['/api/new', '/api/state']);
+});
+
+test('failed automatic-new adoption keeps saved-game retry when state restore also fails', async () => {
+  const initial = deferred(), id = 'b'.repeat(32), resume = { version: 1, id, seed: 123, actions: [0, 1] };
+  let restoreFails = true;
+  const f = fixture(url => url === '/api/new' ? initial.promise : restoreFails ? response({ error: 'State unavailable' }, 503)
+    : response(snapshot({ id, revision: 2, training: true, resume })), { realHand: true, realCoach: true });
+  f.state.snap = null;
+  f.state.stateless = true;
+  const pending = f.startMatch(), saved = JSON.stringify({ resume, revision: 2 });
+  f.storage.set('clairoPracticeSave', saved);
+  initial.resolve(response({ error: 'New game unavailable' }, 503));
+  assert.equal(await pending, false);
+  assert.equal(f.storage.get('clairoPracticeSave'), saved);
+  assert.equal(f.state.pendingPracticeSave, saved);
+  assert.match(f.state.startupError, /State unavailable/);
+  assert.match(f.node('#controlsPanel').innerHTML, /Retry saved game/);
+  restoreFails = false;
+  assert.equal(await f.node('#retrySavedGame').onclick(), true);
+  assert.equal(f.state.snap.id, id);
+  assert.deepEqual(f.calls.map(call => call.url), ['/api/new', '/api/state', '/api/state']);
+});
+
+test('explicit Reset failure never adopts a concurrently appeared save', async () => {
+  const initial = deferred(), id = 'b'.repeat(32), resume = { version: 1, id, seed: 123, actions: [0, 1] };
+  const f = fixture(() => initial.promise);
+  const original = f.state.snap;
+  f.node('#resetPane').showModal();
+  const pending = f.startMatch({ fromReset: true }), saved = JSON.stringify({ resume, revision: 2 });
+  f.storage.set('clairoPracticeSave', saved);
+  initial.resolve(response({ error: 'Reset unavailable' }, 503));
+  assert.equal(await pending, false);
+  assert.equal(f.state.snap, original);
+  assert.equal(f.node('#resetPane').open, true);
+  assert.equal(f.storage.get('clairoPracticeSave'), saved);
+  assert.deepEqual(f.calls.map(call => call.url), ['/api/new']);
+});
+
+test('failed automatic startup leaves absent, malformed, and unreadable saves unchanged', async () => {
+  for (const record of [null, '{broken', 'unreadable']) {
+    const f = fixture(() => response({ error: 'New game unavailable' }, 503),
+      { realHand: true, realCoach: true, storageReadsFail: record === 'unreadable' });
+    f.state.snap = null;
+    f.state.stateless = true;
+    if (record !== null) f.storage.set('clairoPracticeSave', record);
+    assert.equal(await f.startMatch(), false);
+    assert.equal(f.state.pendingPracticeSave, null);
+    assert.match(f.state.startupError, /New game unavailable/);
+    assert.deepEqual(f.calls.map(call => call.url), ['/api/new']);
+    if (record !== null) assert.equal(f.storage.get('clairoPracticeSave'), record);
+  }
 });

@@ -519,6 +519,15 @@
       toast(TRAINING ? state.practiceSaveError || "Board ready." : "Game 1 of 2 — you play Red and go first.", TRAINING && Boolean(state.practiceSaveError));
       return true;
     } catch (error) {
+      if (TRAINING && !fromReset && !previous) {
+        let appearedSave = null, appearedRecord = null;
+        try { appearedSave = localStorage.getItem("clairoPracticeSave"); appearedRecord = JSON.parse(appearedSave); } catch (_) {}
+        if (validPracticeReplay(appearedRecord?.resume)) {
+          restoreOwnsLifecycle = true;
+          state.starting = false;
+          return await restorePracticeGame(appearedSave, true);
+        }
+      }
       state.startupError = error.message;
       if (previous) renderAll();
       else $("#turnPillText").textContent = "Could not start match";
@@ -2313,13 +2322,23 @@
     };
     restorePickerFocus($("#pickerChoices"), pickerFocus, matched ? "#yopConfirmBtn" : "[data-yop-add]:not(:disabled)");
     $("#yopConfirmBtn").onclick = () => {
-      if (!matched) return;
+      if (!matched || state.busy || state.starting || !state.snap?.turn.humanTurn || state.snap.turn.over) return;
+      const choice = [...picked].sort().join("+");
+      const action = state.snap.actions.find(item => item.type === "PLAY_YEAR_OF_PLENTY"
+        && [...(Array.isArray(item.value) ? item.value : [item.value])].sort().join("+") === choice);
+      if (!action) {
+        if (hasAction("PLAY_YEAR_OF_PLENTY")) openYearOfPlenty();
+        else closeLegacyModal($("#pickerModal"));
+        toast("That choice is no longer available. Choose again.", true);
+        return;
+      }
       closeLegacyModal($("#pickerModal"));
-      sendAction(matched.index);
+      sendAction(action.index, true, "PLAY_YEAR_OF_PLENTY");
     };
   }
 
   function openMonopoly() {
+    const pickerFocus = capturePickerFocus($("#pickerChoices"));
     const actions = state.snap.actions.filter((action) => action.type === "PLAY_MONOPOLY");
     const seen = new Map();
     for (const action of actions) if (!seen.has(action.value)) seen.set(action.value, action);
@@ -2330,21 +2349,30 @@
     $("#pickerChoices").innerHTML = `<div class="card-picker-5">${RESOURCES.map((resource) => {
       const action = seen.get(resource);
       const pal = RES[resource];
-      return `<button type="button" class="picker-card-btn" ${action ? `data-index="${action.index}"` : "disabled"}
+      return `<button type="button" class="picker-card-btn" ${action ? `data-monopoly-resource="${resource}"` : "disabled"}
         style="--card-hi:${pal.hi};--card-lo:${pal.lo}" title="Monopoly on ${pal.name}">
         <svg><use href="#${pal.icon}"/></svg>
         <span class="pc-name">${pal.name}</span>
       </button>`;
     }).join("")}</div>`;
     bindPicker();
+    restorePickerFocus($("#pickerChoices"), pickerFocus);
     openLegacyModal("pickerModal");
   }
 
   function bindPicker() {
-    for (const button of $$("#pickerChoices [data-index]")) {
+    for (const button of $$("#pickerChoices [data-monopoly-resource]")) {
       button.onclick = () => {
+        if (state.busy || state.starting || !state.snap?.turn.humanTurn || state.snap.turn.over) return;
+        const action = state.snap.actions.find(item => item.type === "PLAY_MONOPOLY" && item.value === button.dataset.monopolyResource);
+        if (!action) {
+          if (hasAction("PLAY_MONOPOLY")) openMonopoly();
+          else closeLegacyModal($("#pickerModal"));
+          toast("That choice is no longer available. Choose again.", true);
+          return;
+        }
         closeLegacyModal($("#pickerModal"));
-        sendAction(Number(button.dataset.index));
+        sendAction(action.index, true, "PLAY_MONOPOLY");
       };
     }
   }
@@ -2798,7 +2826,7 @@
     const active = document.activeElement;
     if (!active || !container.contains(active)) return null;
     if (active.id) return "#" + active.id;
-    for (const attribute of ["data-hand-dev", "data-hand-trade", "data-build", "data-discard-card", "data-minus", "data-yop-add", "data-yop-remove",
+    for (const attribute of ["data-hand-dev", "data-hand-trade", "data-build", "data-discard-card", "data-minus", "data-yop-add", "data-yop-remove", "data-monopoly-resource",
       "data-trade-add-give", "data-trade-add-get", "data-trade-rm-give", "data-trade-rm-get"]) {
       if (active.hasAttribute(attribute)) return `[${attribute}="${active.getAttribute(attribute)}"]`;
     }
@@ -3036,7 +3064,7 @@
       saved = localStorage.getItem(state.stateless ? "clairoPracticeSave" : "clairoPractice");
       if (!state.configLoaded) {
         const publicSave = localStorage.getItem("clairoPracticeSave");
-        if (publicSave != null) { saved = publicSave; state.stateless = true; }
+        if (publicSave != null && publicSave !== "") { saved = publicSave; state.stateless = true; }
       }
     } catch (_) {}
     if (saved != null && saved !== "") await restorePracticeGame(saved, state.stateless);
