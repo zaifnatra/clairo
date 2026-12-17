@@ -1238,3 +1238,46 @@ test('an empty saved slot does not block automatic startup', async () => {
   assert.equal(JSON.parse(f.storage.get('clairoPracticeSave')).resume.id, id);
   assert.equal(f.calls.length, 1);
 });
+
+
+test('failed public restore can restart its saved board, including seed zero', async () => {
+  for (const seed of [0, 137]) {
+    const savedId = '1'.repeat(32), newId = '2'.repeat(32);
+    const resume = { version: 1, id: savedId, seed, actions: [0, 1] };
+    const f = fixture(url => url === '/api/state' ? response({ error: 'Unavailable' }, 503)
+      : response(snapshot({ id: newId, revision: 0, training: true, config: { seed }, resume: { ...resume, id: newId, actions: [] } })), { realHand: true, realCoach: true });
+    f.state.snap = null;
+    const saved = JSON.stringify({ resume, reviews: [], events: [] });
+    f.storage.set('clairoPracticeSave', saved);
+    assert.equal(await f.restorePracticeGame(saved, true), false);
+    f.bind();
+    f.node('#newGameBtn').onclick();
+    assert.equal(f.node('#restartBoardBtn').hidden, false);
+    assert.equal(f.node('#restartBoardBtn').disabled, false);
+    assert.equal(await f.node('#restartBoardBtn').onclick(), true);
+    const request = f.calls.find(call => call.url === '/api/new');
+    assert.equal(request.body.seed, seed);
+    assert.equal(request.body.resume, undefined);
+    assert.equal(f.state.snap.coachReviews.length, 0);
+    assert.equal(f.state.pendingPracticeSave, null);
+  }
+});
+
+test('same-board Reset rejects malformed pending records and prefers the visible board', async () => {
+  const f = fixture(() => response(snapshot({ id: 'fresh-game', revision: 0 })));
+  f.bind();
+  f.state.snap = null;
+  for (const saved of ['{broken', JSON.stringify({ resume: { version: 1, id: 'bad', seed: 0, actions: [] } }), null]) {
+    f.state.pendingPracticeSave = saved;
+    f.node('#newGameBtn').onclick();
+    assert.equal(f.node('#restartBoardBtn').disabled, true);
+    assert.equal(await f.node('#restartBoardBtn').onclick(), undefined);
+    assert.equal(f.calls.length, 0);
+    f.node('#resetCancel').onclick();
+  }
+  f.state.snap = snapshot({ config: { seed: 321 } });
+  f.state.pendingPracticeSave = JSON.stringify({ resume: { version: 1, id: '1'.repeat(32), seed: 0, actions: [] } });
+  f.node('#newGameBtn').onclick();
+  assert.equal(await f.node('#restartBoardBtn').onclick(), true);
+  assert.equal(f.calls[0].body.seed, 321);
+});

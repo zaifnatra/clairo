@@ -540,10 +540,20 @@
     }
   }
 
+  function resetBoardSeed() {
+    const current = state.snap?.config?.seed;
+    if (Number.isInteger(current) && current >= 0 && current < 2 ** 31) return current;
+    try {
+      const replay = JSON.parse(state.pendingPracticeSave)?.resume;
+      if (validPracticeReplay(replay)) return replay.seed;
+    } catch (_) {}
+    return null;
+  }
+
   function syncResetControls() {
     const disabled = state.starting || state.busy;
     $("#newGameBtn").disabled = disabled;
-    const sameBoard = Number.isInteger(state.snap?.config?.seed);
+    const sameBoard = resetBoardSeed() !== null;
     $("#restartBoardBtn").hidden = !sameBoard;
     $("#restartBoardBtn").disabled = disabled || !sameBoard;
     $("#freshBoardBtn").disabled = disabled;
@@ -2842,7 +2852,10 @@
     $("#resetPane").addEventListener("cancel", (event) => {
       if (state.starting) event.preventDefault();
     });
-    $("#restartBoardBtn").onclick = () => startMatch({ fromReset: true, seed: state.snap?.config?.seed });
+    $("#restartBoardBtn").onclick = () => {
+      const seed = resetBoardSeed();
+      if (seed !== null) return startMatch({ fromReset: true, seed });
+    };
     $("#freshBoardBtn").onclick = () => startMatch({ fromReset: true });
     if ($("#presetSelect")) {
       $("#presetSelect").addEventListener("change", async (e) => {
