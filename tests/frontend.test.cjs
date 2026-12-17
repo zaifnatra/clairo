@@ -786,6 +786,8 @@ test('journal and export omit malformed rows and escape valid move text', async 
   const f = fixture(() => response(snapshot()));
   f.state.snap.coachReviews = [null, {}, decision(), decision({ turn: '<img src=x onerror=bad()>' }),
     decision({ chosen: { label: 'Road', type: 'BUILD_ROAD', preference: .5, rank: '<img>' } }),
+    decision({ chosen: { label: 'Road', type: 'BUILD_ROAD', preference: -.1, rank: 1 } }),
+    decision({ recommended: { label: 'Road', type: 'BUILD_ROAD', preference: 1.1, rank: 1 } }),
     decision({ matched: 'false' })];
   f.openDecisionReview();
   assert.equal(f.node('#reviewSummary').textContent, '1 decision · 1 matched Clairo');

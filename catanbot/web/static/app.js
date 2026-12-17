@@ -668,7 +668,7 @@
 
   function savedReviews(value, maxRevision = Infinity) {
     const validMove = move => move && typeof move === "object" && typeof move.label === "string"
-      && typeof move.type === "string" && Number.isFinite(move.preference)
+      && typeof move.type === "string" && Number.isFinite(move.preference) && move.preference >= 0 && move.preference <= 1
       && Number.isInteger(move.rank) && move.rank > 0;
     return Array.isArray(value) ? value.filter(review => review && Number.isInteger(review.revision) && review.revision >= 0 && review.revision <= maxRevision
       && Number.isInteger(review.turn) && review.turn > 0 && typeof review.matched === "boolean"
