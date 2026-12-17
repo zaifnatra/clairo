@@ -423,3 +423,6 @@
 .training .discard-card-add:focus-visible { outline: 2px solid #243d35; outline-offset: -4px; }
 .training .discard-card-add:disabled { cursor: not-allowed; }
 .training .pick-card:has(.discard-card-add) button.minus { z-index: 1; }
+@media (max-width: 700px) {
+  .training .controls-dock .dock-free-tag { grid-column: 1 / -1; justify-self: center; }
+}
